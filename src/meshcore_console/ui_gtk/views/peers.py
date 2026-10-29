@@ -467,6 +467,13 @@ class PeersView(Gtk.Box):
         telem_btn = Gtk.Button.new_with_label("Request Telemetry")
         telem_btn.connect("clicked", self._on_request_telemetry_clicked, peer)
         actions.append(telem_btn)
+
+        if peer.latitude is not None and peer.longitude is not None:
+            map_btn = Gtk.Button.new_with_label("Show on Map")
+            map_btn.connect(
+                "clicked", lambda _b: navigate(self, "map", ("show_peer", peer.display_name))
+            )
+            actions.append(map_btn)
         return actions
 
     def _add_section_header(self, title: str) -> None:
