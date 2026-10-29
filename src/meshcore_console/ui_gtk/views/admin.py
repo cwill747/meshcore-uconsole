@@ -14,6 +14,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 from meshcore_console.core.enums import EventType
 from meshcore_console.core.models import Peer
 from meshcore_console.core.radio import format_rssi, format_snr
+from meshcore_console.core.search import peer_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
@@ -27,7 +28,7 @@ from meshcore_console.ui_gtk.views.repeater_tabs import (
     RepeaterJobs,
     SettingsTab,
 )
-from meshcore_console.ui_gtk.widgets import DetailRow
+from meshcore_console.ui_gtk.widgets import DetailRow, EmptyState, ListSearch
 
 if TYPE_CHECKING:
     from meshcore_console.core.models import RepeaterLoginState
@@ -76,6 +77,17 @@ class AdminView(Gtk.Box):
         header.set_margin_bottom(8)
         list_col.append(header)
 
+        # Typing in the list searches it, by name or key prefix
+        self._query = ""
+        self._search = ListSearch(
+            list_col,
+            "Search repeaters",
+            self._on_search_changed,
+            on_activate=lambda _q: self._select_first_match(),
+            on_down=self._focus_first_match,
+        )
+        list_col.append(self._search)
+
         scroll = Gtk.ScrolledWindow.new()
         scroll.set_vexpand(True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -83,6 +95,8 @@ class AdminView(Gtk.Box):
         self._repeater_list = Gtk.ListBox.new()
         self._repeater_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self._repeater_list.connect("row-selected", self._on_repeater_selected)
+        self._repeater_list.set_filter_func(self._row_matches)
+        self._repeater_list.set_placeholder(EmptyState("No match"))
         scroll.set_child(self._repeater_list)
         list_col.append(scroll)
         self.append(list_col)
@@ -448,6 +462,38 @@ class AdminView(Gtk.Box):
 
         row.set_child(hbox)
         return row
+
+    # -- Search ----------------------------------------------------------------
+
+    def start_search(self) -> None:
+        self._search.start()
+
+    def _row_matches(self, row: Gtk.ListBoxRow) -> bool:
+        peer = getattr(row, "_peer", None)
+        return not self._query or (peer is not None and peer_matches(peer, self._query))
+
+    def _on_search_changed(self, query: str) -> None:
+        self._query = query
+        self._repeater_list.invalidate_filter()
+
+    def _first_match(self) -> Gtk.ListBoxRow | None:
+        i = 0
+        while (row := self._repeater_list.get_row_at_index(i)) is not None:
+            if row.get_child_visible():
+                return row
+            i += 1
+        return None
+
+    def _focus_first_match(self) -> None:
+        row = self._first_match()
+        if row is not None:
+            row.grab_focus()
+
+    def _select_first_match(self) -> None:
+        row = self._first_match()
+        if row is not None:
+            self._repeater_list.select_row(row)
+            row.grab_focus()
 
     # -- Selection -------------------------------------------------------------
 

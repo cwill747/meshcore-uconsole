@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from meshcore_console.core.models import Peer
 from meshcore_console.core.radio import format_rssi, format_snr
+from meshcore_console.core.search import peer_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
@@ -22,6 +23,7 @@ from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.widgets import (
     DetailRow,
     EmptyState,
+    ListSearch,
     PathVisualization,
     PeerListRow,
 )
@@ -50,13 +52,28 @@ def format_coordinates(lat: float | None, lon: float | None) -> str:
 
 class PeersView(Gtk.Box):
     def __init__(self, service: MeshcoreService, event_store: UiEventStore, layout: Layout) -> None:
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._service = service
         self._event_store = event_store
         self._last_peer_snapshot: str = ""
         self._selected_peer: Peer | None = None
         self._refreshing = False
         self._peer_telemetry: dict[str, dict] = {}
+        self._query = ""
+
+        # Typing anywhere in the view searches both lists, by name or key
+        # prefix; the bar takes no room until then.
+        self._search = ListSearch(
+            self,
+            "Search contacts and repeaters by name or key",
+            self._on_search_changed,
+            on_activate=lambda _q: self._select_first_match(),
+            on_down=self._focus_first_match,
+        )
+        self.append(self._search)
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        columns.set_vexpand(True)
+        self.append(columns)
 
         # Column 1: Contacts
         contacts_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -85,7 +102,7 @@ class PeersView(Gtk.Box):
         contacts_scroll.set_child(self._contacts_list)
         contacts_column.append(contacts_scroll)
 
-        self.append(contacts_column)
+        columns.append(contacts_column)
 
         # Column 2: Repeaters/Network
         network_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -111,7 +128,7 @@ class PeersView(Gtk.Box):
         network_scroll.set_child(self._network_list)
         network_column.append(network_scroll)
 
-        self.append(network_column)
+        columns.append(network_column)
 
         # Column 3: Details panel
         details_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -138,11 +155,53 @@ class PeersView(Gtk.Box):
         details_scroll.set_child(self._details_content)
         details_column.append(details_scroll)
 
-        self.append(details_column)
+        columns.append(details_column)
+
+        for listbox in (self._contacts_list, self._network_list):
+            listbox.set_filter_func(self._row_matches)
+            listbox.set_placeholder(EmptyState("No match"))
 
         self._show_empty_details()
         self._refresh_peers()
         self._event_store.connect("events-available", lambda _store: self._poll_peers())
+
+    # -- Search ----------------------------------------------------------------
+
+    def start_search(self) -> None:
+        self._search.start()
+
+    def _row_matches(self, row: Gtk.ListBoxRow) -> bool:
+        if not self._query:
+            return True
+        peer = getattr(row, "peer", None)  # the "No contacts yet" row has none
+        return peer is not None and peer_matches(peer, self._query)
+
+    def _on_search_changed(self, query: str) -> None:
+        self._query = query
+        for listbox in (self._contacts_list, self._network_list):
+            listbox.invalidate_filter()
+
+    def _first_match(self) -> Gtk.ListBoxRow | None:
+        for listbox in (self._contacts_list, self._network_list):
+            i = 0
+            while (row := listbox.get_row_at_index(i)) is not None:
+                if row.get_child_visible() and getattr(row, "peer", None) is not None:
+                    return row
+                i += 1
+        return None
+
+    def _focus_first_match(self) -> None:
+        row = self._first_match()
+        if row is not None:
+            row.grab_focus()
+
+    def _select_first_match(self) -> None:
+        row = self._first_match()
+        if row is not None:
+            listbox = row.get_parent()
+            if isinstance(listbox, Gtk.ListBox):
+                listbox.select_row(row)
+            row.grab_focus()
 
     @staticmethod
     def _peer_snapshot(peers: list[Peer]) -> str:

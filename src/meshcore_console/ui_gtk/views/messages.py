@@ -11,6 +11,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
 from meshcore_console.core.models import Channel, Message, Peer
+from meshcore_console.core.search import best_matches, text_matches
 from meshcore_console.core.radio import snr_to_quality
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.compat import (
@@ -26,6 +27,7 @@ from meshcore_console.ui_gtk.widgets import (
     DaySeparator,
     DetailRow,
     EmptyState,
+    ListSearch,
     MessageBubble,
     PathVisualization,
 )
@@ -68,22 +70,10 @@ def dm_candidates(peers: list[Peer], query: str = "", self_key: str | None = Non
     Only nodes whose advert was heard are peers at all: a DM is encrypted to
     the recipient's public key, and only an advert carries it.  Repeaters take
     no messages, and this device is not a recipient."""
-    q = query.strip().casefold()
-
-    def heard(peer: Peer) -> float:
-        return peer.last_advert_time.timestamp() if peer.last_advert_time else 0.0
-
-    matches = [
-        p
-        for p in peers
-        if not p.is_repeater
-        and not (self_key and p.public_key == self_key)
-        and (q in p.display_name.casefold() or (p.public_key or "").casefold().startswith(q))
+    contacts = [
+        p for p in peers if not p.is_repeater and not (self_key and p.public_key == self_key)
     ]
-    return sorted(
-        matches,
-        key=lambda p: (not p.display_name.casefold().startswith(q), not p.is_favorite, -heard(p)),
-    )
+    return best_matches(contacts, query)
 
 
 def sender_contact(message: Message, peers: list[Peer]) -> Peer | None:
@@ -118,6 +108,17 @@ class MessagesView(Gtk.Box):
         channel_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         channel_panel.set_size_request(layout.messages_channel_width, -1)
 
+        # Typing in the channel list searches channels and DM threads
+        self._channel_query = ""
+        self._channel_search = ListSearch(
+            channel_panel,
+            "Search channels",
+            self._on_channel_search_changed,
+            on_activate=lambda _q: self._select_first_channel_match(),
+            on_down=self._focus_first_channel_match,
+        )
+        channel_panel.append(self._channel_search)
+
         # Wrap the channel list in a ScrolledWindow so many channels scroll
         # instead of growing the panel's natural height past the screen (#92).
         # Matches the pattern used by the Peers/Admin list columns.
@@ -132,6 +133,10 @@ class MessagesView(Gtk.Box):
         self._channel_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self._channel_list.connect("row-selected", self._on_channel_selected)
         self._channel_list.set_vexpand(True)
+        self._channel_list.set_filter_func(
+            lambda row: text_matches(self._channel_query, getattr(row, "search_text", ""))
+        )
+        self._channel_list.set_placeholder(EmptyState("No match"))
         channel_scroll.set_child(self._channel_list)
         channel_panel.append(channel_scroll)
 
@@ -418,6 +423,7 @@ class MessagesView(Gtk.Box):
             row = Gtk.ListBoxRow.new()
             row.add_css_class("side-list-row")
             setattr(row, "channel_id", channel.channel_id)
+            setattr(row, "search_text", f"{channel.display_name} {channel.peer_name or ''}")
 
             body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             body.set_margin_top(8)
@@ -663,6 +669,34 @@ class MessagesView(Gtk.Box):
             self._selected_message = None
             return True
         return False
+
+    # -- Channel search --------------------------------------------------------
+
+    def start_search(self) -> None:
+        self._channel_search.start()
+
+    def _on_channel_search_changed(self, query: str) -> None:
+        self._channel_query = query
+        self._channel_list.invalidate_filter()
+
+    def _first_channel_match(self) -> Gtk.ListBoxRow | None:
+        i = 0
+        while (row := self._channel_list.get_row_at_index(i)) is not None:
+            if row.get_child_visible():
+                return row
+            i += 1
+        return None
+
+    def _focus_first_channel_match(self) -> None:
+        row = self._first_channel_match()
+        if row is not None:
+            row.grab_focus()
+
+    def _select_first_channel_match(self) -> None:
+        row = self._first_channel_match()
+        if row is not None:
+            self._channel_list.select_row(row)
+            row.grab_focus()
 
     def get_default_focus(self) -> Gtk.Widget:
         """Return the widget that should receive focus when this view is shown."""

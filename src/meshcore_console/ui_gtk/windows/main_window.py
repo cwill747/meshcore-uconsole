@@ -821,6 +821,14 @@ class MainWindow(Adw.ApplicationWindow):
         if not (state & Gdk.ModifierType.CONTROL_MASK):
             return False
 
+        # Ctrl+F: open the visible view's search (typing in its list does too)
+        if keyval in (Gdk.KEY_f, Gdk.KEY_F):
+            start = getattr(self._stack.get_visible_child(), "start_search", None)
+            if start is not None:
+                start()
+                return True
+            return False
+
         mapping = {
             Gdk.KEY_1: "analyzer",
             Gdk.KEY_2: "peers",
