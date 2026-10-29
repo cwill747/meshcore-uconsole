@@ -45,16 +45,14 @@ class AdvertHandler(PacketTypeHandler):
     }
 
     def content_summary(self, data: dict) -> str:
-        advert_name = data.get("advert_name")
+        # the name is in the analyzer's node column already
         advert_type = data.get("advert_type")
         type_label = self._ADV_TYPE_NAMES.get(advert_type, "") if advert_type else ""
-        if advert_name:
-            lat = data.get("advert_lat")
-            lon = data.get("advert_lon")
-            suffix = f" ({type_label})" if type_label else ""
-            if lat is not None and lon is not None:
-                return f"{advert_name}{suffix} @ {lat:.4f}, {lon:.4f}"
-            return f"Advert: {advert_name}{suffix}"
+        lat = data.get("advert_lat")
+        lon = data.get("advert_lon")
+        where = f"{lat:.4f}, {lon:.4f}" if lat is not None and lon is not None else "no position"
+        if data.get("advert_name"):
+            return f"{type_label or 'node'} · {where}"
         return "Advert"
 
 
