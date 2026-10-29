@@ -1561,9 +1561,7 @@ class MeshcoreClient(MeshcoreService):
                 data,
                 context={"pubkey_prefix_length": NEIGHBOUR_KEY_PREFIX},
             )
-            for entry in page.get("neighbours", []):
-                entry["name"] = self._known_name_for_prefix(entry["pubkey"])
-                neighbours.append(entry)
+            neighbours.extend(page.get("neighbours", []))
             offset += page.get("results_count", 0)
             if not page.get("results_count") or offset >= page.get("neighbours_count", 0):
                 break
@@ -1578,18 +1576,7 @@ class MeshcoreClient(MeshcoreService):
         if data is None:
             return None
         entries = parse_binary_response(BinaryReqType.ACL, data).get("acl", [])
-        return [
-            {
-                "key": e["key"],
-                "role": ACL_ROLES.get(e["perm"] & 3, "guest"),
-                "name": self._known_name_for_prefix(e["key"]),
-            }
-            for e in entries
-        ]
-
-    def _known_name_for_prefix(self, prefix_hex: str) -> str | None:
-        name = self._name_for_key_prefix(prefix_hex)
-        return None if name == prefix_hex.lower() else name
+        return [{"key": e["key"], "role": ACL_ROLES.get(e["perm"] & 3, "guest")} for e in entries]
 
     def get_repeater_login_state(self, peer_name: str) -> RepeaterLoginState | None:
         return self._repeater_sessions.get(peer_name)

@@ -25,7 +25,7 @@ from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
 from meshcore_console.ui_gtk.helpers import clear_children
 
 if TYPE_CHECKING:
-    from meshcore_console.core.models import RepeaterLoginState
+    from meshcore_console.core.models import Peer, RepeaterLoginState
     from meshcore_console.core.services import MeshcoreService
 
 
@@ -93,6 +93,29 @@ def sort_neighbours(neighbours: list[dict], by: str) -> list[dict]:
     if by == "signal":
         return sorted(neighbours, key=lambda n: -n.get("snr", 0))
     return sorted(neighbours, key=lambda n: n.get("secs_ago", 0))
+
+
+def names_by_prefix(prefixes: list[str], peers: list[Peer]) -> dict[str, str]:
+    """The name of the known peer whose key starts with each prefix (hex).
+
+    Prefixes no known peer has are left out.  Names come from adverts, so the
+    tabs ask again as peers arrive instead of naming entries once per fetch.
+    """
+    keys = [(p.public_key.lower(), p.display_name) for p in peers if p.public_key]
+    names: dict[str, str] = {}
+    for prefix in prefixes:
+        low = prefix.lower()
+        name = next((n for key, n in keys if low and key.startswith(low)), None)
+        if name is not None:
+            names[prefix] = name
+    return names
+
+
+def prefix_label(prefix: str, name: str | None) -> tuple[str, str]:
+    """Row text and tooltip for a node the repeater names only by key prefix."""
+    if name:
+        return name, prefix
+    return f"unknown · {prefix}", f"No advert from {prefix} heard yet: its name shows once one is."
 
 
 # -- one request at a time -----------------------------------------------------
@@ -211,6 +234,9 @@ class _RemoteTab(Gtk.Box):
         return self._state is not None and (self._state.is_admin or not self.needs_admin)
 
     auto_load = True
+
+    def update_names(self, peers: list[Peer]) -> None:
+        """Peers changed: name entries known only by key prefix again."""
 
     # -- for subclasses
 
@@ -399,6 +425,7 @@ class NeighboursTab(_RemoteTab):
     def __init__(self, service: MeshcoreService, jobs: RepeaterJobs) -> None:
         super().__init__(service, jobs)
         self._neighbours: list[dict] = []
+        self._names: dict[str, str] = {}
         self._sort = Gtk.DropDown.new_from_strings(["Last heard", "Signal"])
         self._sort.set_tooltip_text("Sort by")
         self._sort.connect("notify::selected", lambda *_a: self._render())
@@ -419,7 +446,14 @@ class NeighboursTab(_RemoteTab):
 
     def _clear(self) -> None:
         self._neighbours = []
+        self._names = {}
         clear_children(self._list)
+
+    def update_names(self, peers: list[Peer]) -> None:
+        names = names_by_prefix([n["pubkey"] for n in self._neighbours], peers)
+        if names != self._names:
+            self._names = names
+            self._render()
 
     def load(self) -> bool:
         return self._start(
@@ -432,6 +466,7 @@ class NeighboursTab(_RemoteTab):
             return
         self._loaded = True
         self._neighbours = neighbours
+        self._names = names_by_prefix([n["pubkey"] for n in neighbours], self._service.list_peers())
         self._note.set_text(f"{len(neighbours)} neighbour{'s' if len(neighbours) != 1 else ''}")
         self._render()
 
@@ -442,9 +477,11 @@ class NeighboursTab(_RemoteTab):
         for n in sort_neighbours(self._neighbours, by):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             row.add_css_class("admin-repeater-row")
-            name = _cell(n.get("name") or n["pubkey"], expand=True)
-            name.set_tooltip_text(n["pubkey"])
-            if not n.get("name"):
+            known = self._names.get(n["pubkey"])
+            text, tip = prefix_label(n["pubkey"], known)
+            name = _cell(text, expand=True)
+            name.set_tooltip_text(tip)
+            if not known:
                 name.add_css_class("panel-muted")
             row.append(name)
             row.append(_cell(f"{n.get('snr', 0):+.1f} dB"))
@@ -484,6 +521,8 @@ class AccessTab(_RemoteTab):
 
     def __init__(self, service: MeshcoreService, jobs: RepeaterJobs) -> None:
         super().__init__(service, jobs)
+        self._entries: list[dict] = []
+        self._names: dict[str, str] = {}
         self._refresh_btn = _button("Refresh", self.load)
         self._bar.append(self._refresh_btn)
         self._grid = _grid()
@@ -495,7 +534,15 @@ class AccessTab(_RemoteTab):
         return [self._refresh_btn]
 
     def _clear(self) -> None:
+        self._entries = []
+        self._names = {}
         clear_children(self._grid)
+
+    def update_names(self, peers: list[Peer]) -> None:
+        names = names_by_prefix([e["key"] for e in self._entries], peers)
+        if names != self._names:
+            self._names = names
+            self._render()
 
     def load(self) -> bool:
         return self._start(
@@ -507,17 +554,27 @@ class AccessTab(_RemoteTab):
             self._note.set_text("No reply.")
             return
         self._loaded = True
-        self._clear()
-        me = (self._service.get_self_public_key() or "")[:12]
-        for i, e in enumerate(entries):
-            who = e.get("name") or e["key"]
-            if me and e["key"] == me:
-                who += " (you)"
-            name = _cell(who, expand=True)
-            name.set_tooltip_text(e["key"])
+        self._entries = entries
+        self._names = names_by_prefix([e["key"] for e in entries], self._service.list_peers())
+        self._note.set_text(f"{len(entries)} entr{'ies' if len(entries) != 1 else 'y'}")
+        self._render()
+
+    def _render(self) -> None:
+        clear_children(self._grid)
+        me = (self._service.get_self_public_key() or "")[:12].lower()
+        for i, e in enumerate(self._entries):
+            if me and e["key"].lower() == me:
+                text, tip = f"{self._service.get_settings().node_name} (you)", e["key"]
+                known = True
+            else:
+                known = e["key"] in self._names
+                text, tip = prefix_label(e["key"], self._names.get(e["key"]))
+            name = _cell(text, expand=True)
+            name.set_tooltip_text(tip)
+            if not known:
+                name.add_css_class("panel-muted")
             self._grid.attach(name, 0, i, 1, 1)
             self._grid.attach(_cell(e["role"], "panel-muted"), 1, i, 1, 1)
-        self._note.set_text(f"{len(entries)} entr{'ies' if len(entries) != 1 else 'y'}")
 
 
 # -- Settings ------------------------------------------------------------------

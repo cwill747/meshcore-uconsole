@@ -209,26 +209,18 @@ def test_replies_to_earlier_commands_reach_the_console_as_late(tmp_path, monkeyp
     assert shown[1]["response_text"] == "> 1.0" and "late" not in shown[1]
 
 
-def test_neighbours_are_fetched_page_by_page_and_named(tmp_path, monkeypatch) -> None:
-    from meshcore_console.core.enums import EventType
-
+def test_neighbours_are_fetched_page_by_page(tmp_path, monkeypatch) -> None:
     first = [(bytes([0xA0 + i]) * 6, 10 * i, 8) for i in range(11)]
     pages = [neighbours_page(13, first), neighbours_page(13, [(b"\x13" * 6, 600, -12)] * 2)]
     client, requests = _client(tmp_path, monkeypatch, {0x06: pages})
-    client._process_event_for_peers(
-        {
-            "type": EventType.MESH_NODE_DISCOVERED,
-            "data": {"name": "Hilltop", "public_key": "13" * 32, "advert_timestamp": 1},
-        }
-    )
 
     neighbours = client.get_repeater_neighbours("Bergblick")
 
     assert len(neighbours) == 13
     # request data: version, count, offset (u16), order, key prefix length, random
     assert [r[1][2:4] for r in requests] == [b"\x00\x00", b"\x0b\x00"]  # offsets 0, 11
-    assert neighbours[-1] == {"pubkey": "13" * 6, "secs_ago": 600, "snr": -3.0, "name": "Hilltop"}
-    assert neighbours[0]["name"] is None
+    # names are the tabs' job (they change as adverts arrive), not the fetch's
+    assert neighbours[-1] == {"pubkey": "13" * 6, "secs_ago": 600, "snr": -3.0}
 
 
 def test_status_owner_and_access_list_decode(tmp_path, monkeypatch) -> None:

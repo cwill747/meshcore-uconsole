@@ -840,9 +840,12 @@ class AdminView(Gtk.Box):
         # Repeaters arrive through adverts (plain "packet" events), discovery,
         # contact events and logins; compare what the list shows instead of
         # enumerating event types (the old list matched types nothing emits).
-        state = repeater_list_state(
-            self._service.list_peers(), self._service.list_logged_in_repeaters()
-        )
+        peers = self._service.list_peers()
+        # neighbours and access entries known only by key prefix get their
+        # names as the adverts come in, without a refetch over the air
+        for tab in self._remote_tabs.values():
+            tab.update_names(peers)
+        state = repeater_list_state(peers, self._service.list_logged_in_repeaters())
         if state != self._list_state:
             self._refresh_list()
             if self._selected_repeater is not None:
