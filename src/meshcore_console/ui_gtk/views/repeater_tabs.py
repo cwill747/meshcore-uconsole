@@ -23,6 +23,8 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from meshcore_console.meshcore import repeater_settings as rs
 from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
 from meshcore_console.ui_gtk.helpers import clear_children
+from meshcore_console.ui_gtk.node_actions import copy_text, node_actions
+from meshcore_console.ui_gtk.widgets.context_menu import MenuAction, attach_context_menu
 
 if TYPE_CHECKING:
     from meshcore_console.core.models import Peer, RepeaterLoginState
@@ -510,6 +512,17 @@ class NeighboursTab(_RemoteTab):
                 remove.connect("clicked", lambda _b, key=n["pubkey"]: self._remove(key))
                 row.append(remove)
             self._list.append(row)
+            attach_context_menu(row.get_parent(), lambda n=n: self._neighbour_actions(n["pubkey"]))
+
+    def _neighbour_actions(self, prefix: str) -> list[MenuAction]:
+        actions: list[MenuAction] = [("Copy key prefix", lambda: copy_text(self, prefix))]
+        if self._state is not None and self._state.is_admin:
+            actions.append(("Remove from the neighbour list", lambda: self._remove(prefix)))
+        name = self._names.get(prefix)
+        peer = next((p for p in self._service.list_peers() if p.display_name == name), None)
+        if peer is not None:
+            actions += node_actions(self, self._service, peer, "neighbours")
+        return actions
 
     def _remove(self, key: str) -> None:
         def done(result: dict) -> None:
