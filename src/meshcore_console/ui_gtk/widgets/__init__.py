@@ -3,6 +3,7 @@ from .day_separator import DaySeparator
 from .detail_block import DetailBlock
 from .detail_row import DetailRow
 from .empty_state import EmptyState
+from .list_search import ListSearch
 from .loading_screen import LoadingScreen
 from .message_bubble import MessageBubble
 from .node_badge import NodeBadge, find_peer_for_hop
@@ -18,6 +19,7 @@ __all__ = [
     "DetailBlock",
     "DetailRow",
     "EmptyState",
+    "ListSearch",
     "LoadingScreen",
     "MessageBubble",
     "NodeBadge",
