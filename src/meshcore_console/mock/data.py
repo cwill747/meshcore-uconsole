@@ -95,6 +95,7 @@ def create_mock_peers() -> dict[str, Peer]:
             peer_id="relay-003",
             display_name="\U0001f4e1 Hilltop C",
             signal_quality=44,
+            public_key="13ab5c7e0011" + "5e" * 26,  # a neighbour of the mock repeaters
             is_repeater=True,
             latitude=37.7575,
             longitude=-122.4376,

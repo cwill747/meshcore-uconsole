@@ -513,15 +513,15 @@ class MockMeshcoreClient(MeshcoreService):
     def get_repeater_neighbours(self, peer_name: str) -> list[dict] | None:
         time.sleep(0.3)
         return [
-            {"pubkey": "a1b2c3d4e5f6", "name": None, "secs_ago": 42, "snr": 9.5},
-            {"pubkey": "13ab5c7e0011", "name": "Hilltop", "secs_ago": 610, "snr": -3.25},
-            {"pubkey": "77cc0011aabb", "name": None, "secs_ago": 86400, "snr": 1.0},
+            {"pubkey": "a1b2c3d4e5f6", "secs_ago": 42, "snr": 9.5},
+            {"pubkey": "13ab5c7e0011", "secs_ago": 610, "snr": -3.25},  # Hilltop C
+            {"pubkey": "77cc0011aabb", "secs_ago": 86400, "snr": 1.0},
         ]
 
     def get_repeater_access_list(self, peer_name: str) -> list[dict] | None:
         return [
-            {"key": "46a5a5adaf41", "role": "admin", "name": self._settings.node_name},
-            {"key": "a1b2c3d4e5f6", "role": "guest", "name": None},
+            {"key": self.get_self_public_key()[:12], "role": "admin"},
+            {"key": "a1b2c3d4e5f6", "role": "guest"},
         ]
 
     def get_repeater_login_state(self, peer_name: str) -> RepeaterLoginState | None:

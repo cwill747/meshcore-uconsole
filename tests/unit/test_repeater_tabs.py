@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from meshcore_console.core.models import RepeaterLoginState
+from meshcore_console.core.models import Peer, RepeaterLoginState
 from meshcore_console.ui_gtk.views.repeater_tabs import (
     _login_key,
     format_duration,
+    names_by_prefix,
+    prefix_label,
     sort_neighbours,
     status_rows,
 )
@@ -57,3 +59,20 @@ def test_a_new_login_is_another_session_even_with_the_same_rights() -> None:
     assert _login_key(first) == _login_key(first)
     assert _login_key(again) != _login_key(first)
     assert _login_key(None) is None
+
+
+def _peer(name: str, key: str | None) -> Peer:
+    return Peer(peer_id=name, display_name=name, signal_quality=None, public_key=key)
+
+
+def test_prefixes_are_named_from_the_known_peers() -> None:
+    peers = [_peer("Hilltop+", "13AB5C7E0011" + "00" * 26), _peer("NoKey", None)]
+    names = names_by_prefix(["13ab5c7e0011", "a1b2c3d4e5f6", ""], peers)
+    assert names == {"13ab5c7e0011": "Hilltop+"}  # unknown and empty prefixes stay out
+
+
+def test_unknown_prefixes_say_why_they_have_no_name() -> None:
+    assert prefix_label("13ab5c7e0011", "Hilltop+") == ("Hilltop+", "13ab5c7e0011")
+    text, tip = prefix_label("a1b2c3d4e5f6", None)
+    assert text == "unknown · a1b2c3d4e5f6"
+    assert "No advert" in tip
