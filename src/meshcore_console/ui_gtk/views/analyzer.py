@@ -17,11 +17,17 @@ from gi.repository import GLib, Gtk, Pango
 
 from meshcore_console.core.enums import AnalyzerFilter, EventType
 from meshcore_console.core.packets import get_handler
+from meshcore_console.core.search import text_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.state import UiEventStore
-from meshcore_console.ui_gtk.widgets import DaySeparator, DetailBlock, PathVisualization
+from meshcore_console.ui_gtk.widgets import (
+    DaySeparator,
+    DetailBlock,
+    ListSearch,
+    PathVisualization,
+)
 from meshcore_console.ui_gtk.widgets.node_badge import STYLE_DEFAULT, STYLE_SELF
 
 
@@ -58,6 +64,25 @@ class PacketRecord:
     transport_codes: list[int] | None = None
 
 
+def type_matches(packet_type: str, active: AnalyzerFilter) -> bool:
+    if active == AnalyzerFilter.ALL:
+        return True
+    if active.value == "PATH":
+        return "PATH" in packet_type or "TRACE" in packet_type
+    return active.value in packet_type
+
+
+def packet_matches(record: PacketRecord, query: str) -> bool:
+    """Search: part of the node, content or hash, or a hop of the path
+    (so "13" lists the packets that hop 13 relayed)."""
+    q = query.strip().casefold()
+    if not q:
+        return True
+    return text_matches(q, record.node, record.content, record.packet_hash) or any(
+        hop.casefold().startswith(q) for hop in record.path_hops
+    )
+
+
 class AnalyzerView(Gtk.Box):
     # Column widths in characters -- sized to fit content at any monospace font.
     COL_TIME_CHARS = 8  # HH:MM:SS (the details show the hundredths)
@@ -79,6 +104,7 @@ class AnalyzerView(Gtk.Box):
         self._render_pending = False
         self._dedupe = False
         self._active_filter = AnalyzerFilter.ALL
+        self._query = ""
 
         # One slim row of filter chips: the card it used to sit in took a
         # fifth of the 576 px tall screen.
@@ -122,6 +148,12 @@ class AnalyzerView(Gtk.Box):
         self._pause.set_tooltip_text("Pause stream")
         self._pause.connect("toggled", self._on_pause_toggled)
         toolbar.append(self._pause)
+
+        # Typing in the view (or Ctrl+F) searches the packets
+        self._search = ListSearch(
+            self, "Search packets by node, text, hash or path hop", self._on_search_changed
+        )
+        self.append(self._search)
 
         # Main content area with stream and details overlay
         center_overlay = Gtk.Overlay.new()
@@ -221,6 +253,13 @@ class AnalyzerView(Gtk.Box):
 
     def _on_dedupe_toggled(self, button: Gtk.ToggleButton) -> None:
         self._dedupe = button.get_active()
+        self._refresh_all()
+
+    def start_search(self) -> None:
+        self._search.start()
+
+    def _on_search_changed(self, query: str) -> None:
+        self._query = query
         self._refresh_all()
 
     def _on_filter_clicked(self, _button: Gtk.ToggleButton, filter_type: AnalyzerFilter) -> None:
@@ -511,16 +550,7 @@ class AnalyzerView(Gtk.Box):
         return now.format("%H:%M:%S.%f")[:11], now.format("%Y-%m-%d")
 
     def _filtered_packets(self) -> list[PacketRecord]:
-        if self._active_filter == AnalyzerFilter.ALL:
-            packets = list(self._packets)
-        else:
-            filter_val = self._active_filter.value
-            if filter_val == "PATH":
-                packets = [
-                    p for p in self._packets if "PATH" in p.packet_type or "TRACE" in p.packet_type
-                ]
-            else:
-                packets = [p for p in self._packets if filter_val in p.packet_type]
+        packets = [p for p in self._packets if self._matches_filter(p)]
         if self._dedupe:
             seen: set[str] = set()
             deduped: list[PacketRecord] = []
@@ -534,13 +564,10 @@ class AnalyzerView(Gtk.Box):
         return packets
 
     def _matches_filter(self, record: PacketRecord) -> bool:
-        """Check if a record matches the current active filter."""
-        if self._active_filter == AnalyzerFilter.ALL:
-            return True
-        filter_val = self._active_filter.value
-        if filter_val == "PATH":
-            return "PATH" in record.packet_type or "TRACE" in record.packet_type
-        return filter_val in record.packet_type
+        """Check if a record matches the type filter and the search."""
+        return packet_matches(record, self._query) and type_matches(
+            record.packet_type, self._active_filter
+        )
 
     def _refresh_all(self) -> None:
         self._refresh_stream()
