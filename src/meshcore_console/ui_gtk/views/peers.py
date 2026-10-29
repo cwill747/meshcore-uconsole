@@ -18,6 +18,7 @@ from meshcore_console.core.search import peer_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
+from meshcore_console.ui_gtk.node_actions import node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
 from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.widgets import (
@@ -27,6 +28,7 @@ from meshcore_console.ui_gtk.widgets import (
     PathVisualization,
     PeerListRow,
 )
+from meshcore_console.ui_gtk.widgets.context_menu import attach_context_menu
 from meshcore_console.ui_gtk.widgets.node_badge import STYLE_DEFAULT, STYLE_SELF
 
 logger = logging.getLogger(__name__)
@@ -303,7 +305,14 @@ class PeersView(Gtk.Box):
             return
 
         for peer in peers:
-            listbox.append(PeerListRow(peer))
+            row = PeerListRow(peer)
+            attach_context_menu(
+                row,
+                lambda peer=peer: node_actions(
+                    self, self._service, peer, "peers", lambda: GLib.idle_add(self._refresh_peers)
+                ),
+            )
+            listbox.append(row)
 
     def _on_peer_selected(self, listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         """Handle peer selection to show details."""
@@ -486,6 +495,7 @@ class PeersView(Gtk.Box):
 
     def select_peer(self, peer_id: str) -> None:
         """Select a peer programmatically and show its details."""
+        self._search.set_search_mode(False)  # the search could be hiding it
         for listbox in (self._contacts_list, self._network_list):
             index = 0
             while True:

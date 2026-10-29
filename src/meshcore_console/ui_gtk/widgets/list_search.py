@@ -57,6 +57,13 @@ class ListSearch(Gtk.SearchBar):
         self.set_search_mode(True)
         self._entry.grab_focus()
 
+    def set_query(self, text: str) -> None:
+        """Open the bar searching for ``text`` (e.g. from another view's menu)."""
+        self.set_search_mode(True)
+        self._entry.set_text(text)
+        self._entry.set_position(-1)
+        self._on_changed(self.query)  # at once, not after the search delay
+
     def _on_mode(self, *_args: object) -> None:
         if not self.get_search_mode():
             self._entry.set_text("")

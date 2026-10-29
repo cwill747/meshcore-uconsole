@@ -21,6 +21,7 @@ from meshcore_console.core.search import text_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
+from meshcore_console.ui_gtk.node_actions import copy_text, node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
 from meshcore_console.ui_gtk.widgets import (
     DaySeparator,
@@ -28,6 +29,7 @@ from meshcore_console.ui_gtk.widgets import (
     ListSearch,
     PathVisualization,
 )
+from meshcore_console.ui_gtk.widgets.context_menu import MenuAction, attach_context_menu
 from meshcore_console.ui_gtk.widgets.node_badge import STYLE_DEFAULT, STYLE_SELF
 
 
@@ -257,6 +259,21 @@ class AnalyzerView(Gtk.Box):
 
     def start_search(self) -> None:
         self._search.start()
+
+    def search_for(self, text: str) -> None:
+        """Show only the packets matching ``text`` (for navigate())."""
+        self._search.set_query(text)
+
+    def _packet_actions(self, row: Gtk.ListBoxRow, packet: PacketRecord) -> list[MenuAction]:
+        actions: list[MenuAction] = [("Show details", lambda: self._stream.select_row(row))]
+        if packet.node != "Unknown":
+            actions.append(("Only this node's packets", lambda: self.search_for(packet.node)))
+        if packet.raw_hex:
+            actions.append(("Copy packet as hex", lambda: copy_text(self, packet.raw_hex)))
+        peer = next((p for p in self._service.list_peers() if p.display_name == packet.node), None)
+        if peer is not None:
+            actions += node_actions(self, self._service, peer, "analyzer")
+        return actions
 
     def _on_search_changed(self, query: str) -> None:
         self._query = query
@@ -705,6 +722,7 @@ class AnalyzerView(Gtk.Box):
         line.append(sig_label)
 
         row.set_child(line)
+        attach_context_menu(row, lambda: self._packet_actions(row, packet))
         return row
 
     def _refresh_stream(self) -> None:

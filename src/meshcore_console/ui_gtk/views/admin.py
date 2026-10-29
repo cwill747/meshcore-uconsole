@@ -20,6 +20,7 @@ from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
 from meshcore_console.ui_gtk.helpers import clear_children
 from meshcore_console.ui_gtk.layout import Layout
+from meshcore_console.ui_gtk.node_actions import node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
 from meshcore_console.ui_gtk.views.repeater_tabs import (
     AccessTab,
@@ -29,6 +30,7 @@ from meshcore_console.ui_gtk.views.repeater_tabs import (
     SettingsTab,
 )
 from meshcore_console.ui_gtk.widgets import DetailRow, EmptyState, ListSearch
+from meshcore_console.ui_gtk.widgets.context_menu import attach_context_menu
 
 if TYPE_CHECKING:
     from meshcore_console.core.models import RepeaterLoginState
@@ -461,7 +463,25 @@ class AdminView(Gtk.Box):
             hbox.append(rssi)
 
         row.set_child(hbox)
+        attach_context_menu(
+            row,
+            lambda: node_actions(
+                self, self._service, peer, "admin", lambda: GLib.idle_add(self._refresh_list)
+            ),
+        )
         return row
+
+    def select_repeater(self, peer_name: str) -> None:
+        """Select ``peer_name`` in the list (for navigate())."""
+        self._search.set_search_mode(False)
+        i = 0
+        while (row := self._repeater_list.get_row_at_index(i)) is not None:
+            peer = getattr(row, "_peer", None)
+            if peer is not None and peer.display_name == peer_name:
+                self._repeater_list.select_row(row)
+                row.grab_focus()
+                return
+            i += 1
 
     # -- Search ----------------------------------------------------------------
 
