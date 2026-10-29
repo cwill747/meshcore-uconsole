@@ -7,6 +7,7 @@ from datetime import timedelta
 from meshcore_console.core.models import Peer, RepeaterLoginState
 from meshcore_console.ui_gtk.views.repeater_tabs import (
     _login_key,
+    favourite_prefixes,
     format_duration,
     names_by_prefix,
     prefix_label,
@@ -76,3 +77,21 @@ def test_unknown_prefixes_say_why_they_have_no_name() -> None:
     text, tip = prefix_label("a1b2c3d4e5f6", None)
     assert text == "unknown · a1b2c3d4e5f6"
     assert "No advert" in tip
+
+
+def test_favourite_neighbours_come_first() -> None:
+    ns = [
+        {"pubkey": "a", "secs_ago": 300, "snr": 9.0},
+        {"pubkey": "b", "secs_ago": 10, "snr": -5.0},
+        {"pubkey": "c", "secs_ago": 60, "snr": 2.0},
+    ]
+    favs = frozenset({"c"})
+    assert [n["pubkey"] for n in sort_neighbours(ns, "heard", favs)] == ["c", "b", "a"]
+    assert [n["pubkey"] for n in sort_neighbours(ns, "signal", favs)] == ["c", "a", "b"]
+
+
+def test_favourite_prefixes_follow_the_peers() -> None:
+    fav = _peer("Home+", "13ab" + "00" * 30)
+    fav.is_favorite = True
+    peers = [fav, _peer("Other+", "77cc" + "00" * 30)]
+    assert favourite_prefixes(["13ab", "77cc", "a1b2"], peers) == {"13ab"}

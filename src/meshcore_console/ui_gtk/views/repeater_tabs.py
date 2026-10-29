@@ -88,11 +88,20 @@ def status_rows(status: dict) -> list[tuple[str, str]]:
     ]
 
 
-def sort_neighbours(neighbours: list[dict], by: str) -> list[dict]:
-    """by: "heard" (most recent first) or "signal" (strongest first)."""
+def sort_neighbours(
+    neighbours: list[dict], by: str, favourites: frozenset[str] = frozenset()
+) -> list[dict]:
+    """Favourites (by key prefix) first, then by: "heard" (most recent first)
+    or "signal" (strongest first)."""
     if by == "signal":
-        return sorted(neighbours, key=lambda n: -n.get("snr", 0))
-    return sorted(neighbours, key=lambda n: n.get("secs_ago", 0))
+        return sorted(neighbours, key=lambda n: (n["pubkey"] not in favourites, -n.get("snr", 0)))
+    return sorted(neighbours, key=lambda n: (n["pubkey"] not in favourites, n.get("secs_ago", 0)))
+
+
+def favourite_prefixes(prefixes: list[str], peers: list[Peer]) -> frozenset[str]:
+    """The prefixes whose known peer is a favourite."""
+    favourites = [p for p in peers if p.is_favorite]
+    return frozenset(names_by_prefix(prefixes, favourites))
 
 
 def names_by_prefix(prefixes: list[str], peers: list[Peer]) -> dict[str, str]:
@@ -426,6 +435,7 @@ class NeighboursTab(_RemoteTab):
         super().__init__(service, jobs)
         self._neighbours: list[dict] = []
         self._names: dict[str, str] = {}
+        self._favourites: frozenset[str] = frozenset()
         self._sort = Gtk.DropDown.new_from_strings(["Last heard", "Signal"])
         self._sort.set_tooltip_text("Sort by")
         self._sort.connect("notify::selected", lambda *_a: self._render())
@@ -447,12 +457,15 @@ class NeighboursTab(_RemoteTab):
     def _clear(self) -> None:
         self._neighbours = []
         self._names = {}
+        self._favourites = frozenset()
         clear_children(self._list)
 
     def update_names(self, peers: list[Peer]) -> None:
-        names = names_by_prefix([n["pubkey"] for n in self._neighbours], peers)
-        if names != self._names:
-            self._names = names
+        prefixes = [n["pubkey"] for n in self._neighbours]
+        names = names_by_prefix(prefixes, peers)
+        favourites = favourite_prefixes(prefixes, peers)
+        if (names, favourites) != (self._names, self._favourites):
+            self._names, self._favourites = names, favourites
             self._render()
 
     def load(self) -> bool:
@@ -466,7 +479,9 @@ class NeighboursTab(_RemoteTab):
             return
         self._loaded = True
         self._neighbours = neighbours
-        self._names = names_by_prefix([n["pubkey"] for n in neighbours], self._service.list_peers())
+        prefixes, peers = [n["pubkey"] for n in neighbours], self._service.list_peers()
+        self._names = names_by_prefix(prefixes, peers)
+        self._favourites = favourite_prefixes(prefixes, peers)
         self._note.set_text(f"{len(neighbours)} neighbour{'s' if len(neighbours) != 1 else ''}")
         self._render()
 
@@ -474,11 +489,13 @@ class NeighboursTab(_RemoteTab):
         clear_children(self._list)
         by = "signal" if self._sort.get_selected() == 1 else "heard"
         admin = self._state is not None and self._state.is_admin
-        for n in sort_neighbours(self._neighbours, by):
+        for n in sort_neighbours(self._neighbours, by, self._favourites):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             row.add_css_class("admin-repeater-row")
             known = self._names.get(n["pubkey"])
             text, tip = prefix_label(n["pubkey"], known)
+            if n["pubkey"] in self._favourites:
+                text = f"\u2605 {text}"
             name = _cell(text, expand=True)
             name.set_tooltip_text(tip)
             if not known:
