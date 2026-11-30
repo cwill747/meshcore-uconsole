@@ -45,6 +45,7 @@ from meshcore_console.meshcore.discovery import (
     placeholder_name,
 )
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
+from meshcore_console.meshcore.operations import strip_cli_tag
 from meshcore_console.meshcore.packet_codec import repair_utf8
 from meshcore_console.meshcore.packet_store import PacketStore
 from meshcore_console.meshcore.repeater_store import RepeaterPasswordStore
@@ -1215,7 +1216,11 @@ class MeshcoreClient(MeshcoreService):
             self._append_event(
                 {
                     "type": EventType.REPEATER_COMMAND_RESPONSE,
-                    "data": {"peer_name": sender_name, "late": True, "response_text": message_text},
+                    "data": {
+                        "peer_name": sender_name,
+                        "late": True,
+                        "response_text": strip_cli_tag(message_text),
+                    },
                 }
             )
             return
@@ -1472,6 +1477,14 @@ class MeshcoreClient(MeshcoreService):
             self._session.send_repeater_cli(peer_name, command),
             timeout=20.0,
         )
+        for text in result.get("stray_replies", ()):
+            # replies to earlier commands that came in while this one waited
+            self._append_event(
+                {
+                    "type": EventType.REPEATER_COMMAND_RESPONSE,
+                    "data": {"peer_name": peer_name, "late": True, "response_text": text},
+                }
+            )
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
