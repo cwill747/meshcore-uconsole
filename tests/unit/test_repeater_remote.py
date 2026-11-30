@@ -87,6 +87,62 @@ def test_request_timestamps_strictly_increase() -> None:
     assert stamps == sorted(set(stamps))
 
 
+def _login_on_a_fake_clock(monkeypatch, now: list[float]):
+    """A session whose clock is ``now[0]``; sleeping advances it.  Returns the
+    session and the stamps its logins got (openhop_core stamps a login with
+    the wall clock when it builds the packet)."""
+    from types import SimpleNamespace
+
+    from meshcore_console.meshcore import session as session_mod
+
+    monkeypatch.setattr(session_mod, "time", SimpleNamespace(time=lambda: now[0]))
+    real_sleep = asyncio.sleep
+
+    async def sleep(delay: float) -> None:
+        now[0] += delay
+        await real_sleep(0)
+
+    monkeypatch.setattr(session_mod.asyncio, "sleep", sleep)
+    login_stamps: list[int] = []
+
+    async def send_login(**_kw):
+        login_stamps.append(int(now[0]))
+        return {"success": True}
+
+    monkeypatch.setattr(session_mod, "send_login", send_login)
+    session = OpenHopCoreSession(runtime_config_from_settings(MeshcoreSettings()))
+    session._node = object()
+    return session, login_stamps
+
+
+def test_a_request_right_after_login_is_stamped_above_it(monkeypatch) -> None:
+    # The first Overview refresh follows the login within the same second:
+    # with its own stamp equal to the login's, the repeater dropped it.
+    session, login_stamps = _login_on_a_fake_clock(monkeypatch, [1_000_000.25])
+    asyncio.run(session.send_repeater_login("Bergblick", "pw"))
+    assert login_stamps == [1_000_000]
+    assert session.next_request_timestamp() == 1_000_001
+
+
+def test_login_waits_until_the_clock_passes_the_stamps_handed_out(monkeypatch) -> None:
+    now = [1_000_000.25]
+    session, login_stamps = _login_on_a_fake_clock(monkeypatch, now)
+    burst = [session.next_request_timestamp() for _ in range(3)]
+    assert burst == [1_000_000, 1_000_001, 1_000_002]  # ahead of the wall clock
+    asyncio.run(session.send_repeater_login("Bergblick", "pw"))
+    assert login_stamps == [1_000_003]  # newer than every request: not a replay
+    assert session.next_request_timestamp() == 1_000_004
+
+
+def test_login_does_not_wait_out_a_clock_stepped_back(monkeypatch) -> None:
+    now = [1_000_000.25]
+    session, login_stamps = _login_on_a_fake_clock(monkeypatch, now)
+    session.next_request_timestamp()
+    now[0] -= 3600
+    asyncio.run(session.send_repeater_login("Bergblick", "pw"))
+    assert login_stamps == [996_400]
+
+
 def _client(tmp_path, monkeypatch, replies: dict[int, list[bytes]]):
     from meshcore_console.meshcore import client as client_mod
     from meshcore_console.meshcore.client import MeshcoreClient
