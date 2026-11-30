@@ -167,11 +167,11 @@ class MeshcoreService(Protocol):
         ...
 
     def get_repeater_neighbours(self, peer_name: str) -> list[dict] | None:
-        """[{"pubkey" (6-byte prefix), "name" or None, "secs_ago", "snr"}], newest first."""
+        """[{"pubkey" (6-byte prefix), "secs_ago", "snr"}], newest first."""
         ...
 
     def get_repeater_access_list(self, peer_name: str) -> list[dict] | None:
-        """[{"key" (6-byte prefix), "role", "name" or None}]; admin login only."""
+        """[{"key" (6-byte prefix), "role"}]; admin login only."""
         ...
 
     def get_repeater_login_state(self, peer_name: str) -> RepeaterLoginState | None: ...

@@ -14,11 +14,13 @@ from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 from meshcore_console.core.enums import EventType
 from meshcore_console.core.models import Peer
 from meshcore_console.core.radio import format_rssi, format_snr
+from meshcore_console.core.search import peer_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
 from meshcore_console.ui_gtk.helpers import clear_children
 from meshcore_console.ui_gtk.layout import Layout
+from meshcore_console.ui_gtk.node_actions import node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
 from meshcore_console.ui_gtk.views.repeater_tabs import (
     AccessTab,
@@ -27,7 +29,8 @@ from meshcore_console.ui_gtk.views.repeater_tabs import (
     RepeaterJobs,
     SettingsTab,
 )
-from meshcore_console.ui_gtk.widgets import DetailRow
+from meshcore_console.ui_gtk.widgets import DetailRow, EmptyState, ListSearch
+from meshcore_console.ui_gtk.widgets.context_menu import attach_context_menu
 
 if TYPE_CHECKING:
     from meshcore_console.core.models import RepeaterLoginState
@@ -76,6 +79,17 @@ class AdminView(Gtk.Box):
         header.set_margin_bottom(8)
         list_col.append(header)
 
+        # Typing in the list searches it, by name or key prefix
+        self._query = ""
+        self._search = ListSearch(
+            list_col,
+            "Search repeaters",
+            self._on_search_changed,
+            on_activate=lambda _q: self._select_first_match(),
+            on_down=self._focus_first_match,
+        )
+        list_col.append(self._search)
+
         scroll = Gtk.ScrolledWindow.new()
         scroll.set_vexpand(True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -83,6 +97,8 @@ class AdminView(Gtk.Box):
         self._repeater_list = Gtk.ListBox.new()
         self._repeater_list.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self._repeater_list.connect("row-selected", self._on_repeater_selected)
+        self._repeater_list.set_filter_func(self._row_matches)
+        self._repeater_list.set_placeholder(EmptyState("No match"))
         scroll.set_child(self._repeater_list)
         list_col.append(scroll)
         self.append(list_col)
@@ -447,7 +463,57 @@ class AdminView(Gtk.Box):
             hbox.append(rssi)
 
         row.set_child(hbox)
+        attach_context_menu(
+            row,
+            lambda: node_actions(
+                self, self._service, peer, "admin", lambda: GLib.idle_add(self._refresh_list)
+            ),
+        )
         return row
+
+    def select_repeater(self, peer_name: str) -> None:
+        """Select ``peer_name`` in the list (for navigate())."""
+        self._search.set_search_mode(False)
+        i = 0
+        while (row := self._repeater_list.get_row_at_index(i)) is not None:
+            peer = getattr(row, "_peer", None)
+            if peer is not None and peer.display_name == peer_name:
+                self._repeater_list.select_row(row)
+                row.grab_focus()
+                return
+            i += 1
+
+    # -- Search ----------------------------------------------------------------
+
+    def start_search(self) -> None:
+        self._search.start()
+
+    def _row_matches(self, row: Gtk.ListBoxRow) -> bool:
+        peer = getattr(row, "_peer", None)
+        return not self._query or (peer is not None and peer_matches(peer, self._query))
+
+    def _on_search_changed(self, query: str) -> None:
+        self._query = query
+        self._repeater_list.invalidate_filter()
+
+    def _first_match(self) -> Gtk.ListBoxRow | None:
+        i = 0
+        while (row := self._repeater_list.get_row_at_index(i)) is not None:
+            if row.get_child_visible():
+                return row
+            i += 1
+        return None
+
+    def _focus_first_match(self) -> None:
+        row = self._first_match()
+        if row is not None:
+            row.grab_focus()
+
+    def _select_first_match(self) -> None:
+        row = self._first_match()
+        if row is not None:
+            self._repeater_list.select_row(row)
+            row.grab_focus()
 
     # -- Selection -------------------------------------------------------------
 
@@ -670,6 +736,7 @@ class AdminView(Gtk.Box):
         """Reboot sits next to harmless quick commands; one slip of the
         trackball shouldn't take a remote repeater offline."""
         name = self._selected_repeater.display_name if self._selected_repeater else "repeater"
+        bound = self._reboot_binding()
         dialog = build_alert_dialog(
             self.get_root(),
             f"Reboot {name}?",
@@ -680,11 +747,25 @@ class AdminView(Gtk.Box):
         dialog.set_response_appearance("reboot", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
-        dialog.connect(
-            "response",
-            lambda _d, response: self._send_command("reboot") if response == "reboot" else None,
-        )
+
+        def on_response(_dialog: object, response: str) -> None:
+            if response != "reboot":
+                return
+            if bound is None or self._reboot_binding() != bound:
+                self._append_console_error("The repeater or its login changed; not rebooted.")
+                return
+            self._send_command("reboot")
+
+        dialog.connect("response", on_response)
         present_dialog(dialog, self.get_root())
+
+    def _reboot_binding(self) -> tuple | None:
+        """The repeater and the login a reboot was confirmed for."""
+        if self._selected_repeater is None:
+            return None
+        name = self._selected_repeater.display_name
+        state = self._service.get_repeater_login_state(name)
+        return None if state is None else (name, state.logged_in_at)
 
     def _on_cmd_activate(self, _entry: Gtk.Entry) -> None:
         text = self._cmd_entry.get_text().strip()
@@ -825,9 +906,12 @@ class AdminView(Gtk.Box):
         # Repeaters arrive through adverts (plain "packet" events), discovery,
         # contact events and logins; compare what the list shows instead of
         # enumerating event types (the old list matched types nothing emits).
-        state = repeater_list_state(
-            self._service.list_peers(), self._service.list_logged_in_repeaters()
-        )
+        peers = self._service.list_peers()
+        # neighbours and access entries known only by key prefix get their
+        # names as the adverts come in, without a refetch over the air
+        for tab in self._remote_tabs.values():
+            tab.update_names(peers)
+        state = repeater_list_state(peers, self._service.list_logged_in_repeaters())
         if state != self._list_state:
             self._refresh_list()
             if self._selected_repeater is not None:

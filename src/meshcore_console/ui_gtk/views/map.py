@@ -30,14 +30,51 @@ except (ValueError, ImportError):
 from meshcore_console.core.map_view import DEVICE_ZOOM, MAX_ZOOM, gps_status_label, initial_view
 from meshcore_console.core.models import Peer
 from meshcore_console.core.radio import format_rssi, format_snr
+from meshcore_console.core.search import best_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.helpers import clear_children, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.state import UiEventStore
 from meshcore_console.core.time import to_local
 from meshcore_console.platform.offline_area import ArchiveCollection, tiles_directory
-from meshcore_console.ui_gtk.widgets import DetailRow, EmptyState, StatusPill
+from meshcore_console.ui_gtk.widgets import DetailRow, EmptyState, ListSearch, StatusPill
 from meshcore_console.ui_gtk.compat import new_toast
+
+
+# search results shown over the map; zoom level a found node is shown at
+MAX_RESULTS = 8
+PEER_ZOOM = 14
+
+
+def _result_row(peer: Peer | None) -> Gtk.ListBoxRow:
+    """A search result; None is the "no match" row."""
+    row = Gtk.ListBoxRow.new()
+    row.peer = peer  # type: ignore[attr-defined]
+    if peer is None:
+        text, note = "No match", ""
+    else:
+        text = ("\u2605 " if peer.is_favorite else "") + peer.display_name
+        note = "" if peer.latitude is not None and peer.longitude is not None else "no position"
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    box.set_margin_start(8)
+    box.set_margin_end(8)
+    box.set_margin_top(4)
+    box.set_margin_bottom(4)
+    name = Gtk.Label(label=text)
+    name.set_halign(Gtk.Align.START)
+    name.set_hexpand(True)
+    name.set_ellipsize(Pango.EllipsizeMode.END)
+    box.append(name)
+    if note or peer is None:
+        name.add_css_class("panel-muted")
+        row.set_activatable(False)
+        row.set_selectable(False)
+    if note:
+        hint = Gtk.Label(label=note)
+        hint.add_css_class("panel-muted")
+        box.append(hint)
+    row.set_child(box)
+    return row
 
 
 def marker_state(peers: list[Peer]) -> tuple:
@@ -315,6 +352,13 @@ class MapView(Gtk.Box):
         self._center_btn.connect("clicked", self._on_center_device)
         center_box.append(self._center_btn)
 
+        search_btn = Gtk.Button.new_from_icon_name("system-search-symbolic")
+        search_btn.add_css_class("map-control-button")
+        search_btn.set_tooltip_text("Find a node (Ctrl+F, or just type)")
+        search_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Find a node"])
+        search_btn.connect("clicked", lambda _b: self.start_search())
+        center_box.append(search_btn)
+
         # In mock mode, add a "simulate movement" button
         if self._service.is_mock_mode():
             move_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
@@ -332,6 +376,28 @@ class MapView(Gtk.Box):
 
         overlay.add_overlay(center_box)
 
+        # Find a node: typing on the map opens the search; Enter or a click on
+        # a result centres the map on that node and opens its details.
+        search_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        search_box.set_halign(Gtk.Align.CENTER)
+        search_box.set_valign(Gtk.Align.START)
+        search_box.set_margin_top(12)
+        search_box.set_size_request(320, -1)
+        self._search = ListSearch(
+            self,
+            "Find a node by name or key",
+            self._on_search_changed,
+            on_activate=lambda _q: self._go_to_first_result(),
+            on_down=self._focus_first_result,
+        )
+        search_box.append(self._search)
+        self._results = Gtk.ListBox.new()
+        self._results.add_css_class("panel-card")
+        self._results.connect("row-activated", self._on_result_activated)
+        self._results.set_visible(False)
+        search_box.append(self._results)
+        overlay.add_overlay(search_box)
+
         # Mock mode indicator in top-left
         if self._service.is_mock_mode():
             mock_label = Gtk.Label(label="MOCK MODE")
@@ -345,6 +411,62 @@ class MapView(Gtk.Box):
 
     def _on_zoom_button_clicked(self, _button: Gtk.Button, step: int) -> None:
         self._zoom(step)
+
+    # -- Search ----------------------------------------------------------------
+
+    def start_search(self) -> None:
+        if hasattr(self, "_search"):
+            self._search.start()
+
+    def _on_search_changed(self, query: str) -> None:
+        clear_children(self._results)
+        if not query:
+            self._results.set_visible(False)
+            return
+        matches = best_matches(self._service.list_peers(), query)
+        for peer in matches[:MAX_RESULTS]:
+            self._results.append(_result_row(peer))
+        if not matches:
+            self._results.append(_result_row(None))
+        self._results.set_visible(True)
+
+    def _first_result(self) -> Gtk.ListBoxRow | None:
+        row = self._results.get_row_at_index(0)
+        return row if row is not None and row.get_activatable() else None
+
+    def _focus_first_result(self) -> None:
+        row = self._first_result()
+        if row is not None:
+            row.grab_focus()
+
+    def _go_to_first_result(self) -> None:
+        row = self._first_result()
+        if row is not None:
+            self._go_to_peer(row.peer)  # type: ignore[attr-defined]
+
+    def _on_result_activated(self, _list: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+        peer = getattr(row, "peer", None)
+        if peer is not None:
+            self._go_to_peer(peer)
+
+    def show_peer(self, peer_name: str) -> None:
+        """Centre the map on ``peer_name`` and open its details (for navigate())."""
+        peer = next((p for p in self._service.list_peers() if p.display_name == peer_name), None)
+        if peer is not None and hasattr(self, "_viewport"):
+            self._go_to_peer(peer)
+
+    def _go_to_peer(self, peer: Peer) -> None:
+        if peer.latitude is None or peer.longitude is None:
+            return
+        self._search.set_search_mode(False)
+        self._await_fix = False
+        self._set_following(False)
+        self._programmatic_move = True
+        self._viewport.set_zoom_level(max(self._viewport.get_zoom_level(), PEER_ZOOM))
+        self._viewport.set_location(peer.latitude, peer.longitude)
+        self._programmatic_move = False
+        self._selected_peer = peer
+        self._show_peer_details(peer)
 
     def _zoom(self, step: int) -> None:
         self._await_fix = False
