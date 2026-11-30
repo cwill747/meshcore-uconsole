@@ -65,6 +65,12 @@ from .operations import (
 from .region import normalize_region_scope, region_transport_key
 from .runtime import create_mesh_node, create_radio, import_openhop_core
 
+# A login waits at most this long (s) for the wall clock to pass the request
+# stamps already handed out (each request waits for its reply, so they run
+# ahead by a second or two at most); further ahead, the clock was stepped
+# back.  Plus the 10 s login timeout, this stays within the client's 15 s.
+_MAX_LOGIN_CLOCK_WAIT = 4.0
+
 
 class OpenHopCoreSession:
     """Async wrapper around openhop_core MeshNode lifecycle."""
@@ -683,9 +689,21 @@ class OpenHopCoreSession:
         )
 
     async def send_repeater_login(self, peer_name: str, password: str) -> dict:
+        """Log in on the request clock.  openhop_core stamps the login with the
+        wall clock, and the repeater takes that stamp as the newest it has seen
+        from us: it refuses a login not newer than our last request, and a
+        request not newer than the login.  So wait until the wall clock has
+        passed every stamp already handed out (requests in a burst run ahead of
+        it), and hand out later stamps only above the login's."""
         if self._node is None:
             raise RuntimeError("Session is not started.")
-        return await send_login(node=self._node, peer_name=peer_name, password=password)
+        while 0 < (lead := self._last_request_ts + 1 - time.time()) <= _MAX_LOGIN_CLOCK_WAIT:
+            await asyncio.sleep(lead)
+        try:
+            return await send_login(node=self._node, peer_name=peer_name, password=password)
+        finally:
+            # also after a timeout: the repeater may have taken the login
+            self._last_request_ts = max(self._last_request_ts, int(time.time()))
 
     async def send_repeater_logout(self, peer_name: str) -> dict:
         if self._node is None:
@@ -722,7 +740,8 @@ class OpenHopCoreSession:
     def next_request_timestamp(self) -> int:
         """Strictly increasing request timestamps.  A repeater drops a request
         whose timestamp is not newer than the client's previous one (replay
-        protection), so two requests within the same second lost the second."""
+        protection), so two requests within the same second lost the second.
+        Logins count too (``send_repeater_login``)."""
         self._last_request_ts = max(int(time.time()), self._last_request_ts + 1)
         return self._last_request_ts
 

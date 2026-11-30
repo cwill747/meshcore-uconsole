@@ -45,6 +45,7 @@ from meshcore_console.meshcore.discovery import (
     placeholder_name,
 )
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
+from meshcore_console.meshcore.operations import strip_cli_tag
 from meshcore_console.meshcore.packet_codec import repair_utf8
 from meshcore_console.meshcore.packet_store import PacketStore
 from meshcore_console.meshcore.repeater_store import RepeaterPasswordStore
@@ -1215,7 +1216,11 @@ class MeshcoreClient(MeshcoreService):
             self._append_event(
                 {
                     "type": EventType.REPEATER_COMMAND_RESPONSE,
-                    "data": {"peer_name": sender_name, "late": True, "response_text": message_text},
+                    "data": {
+                        "peer_name": sender_name,
+                        "late": True,
+                        "response_text": strip_cli_tag(message_text),
+                    },
                 }
             )
             return
@@ -1466,12 +1471,30 @@ class MeshcoreClient(MeshcoreService):
         self._append_event({"type": EventType.REPEATER_LOGOUT, "data": {"peer_name": peer_name}})
 
     def send_repeater_command(self, peer_name: str, command: str) -> dict:
+        if peer_name not in self._repeater_sessions:
+            # e.g. a disconnect ended the login while Settings sent a batch:
+            # connecting again here would send the rest without one.
+            return {
+                "success": False,
+                "repeater": peer_name,
+                "command": command,
+                "response_text": None,
+                "reason": "Not logged in",
+            }
         if not self._connected:
             self.connect()
         result = self._run_async(
             self._session.send_repeater_cli(peer_name, command),
             timeout=20.0,
         )
+        for text in result.get("stray_replies", ()):
+            # replies to earlier commands that came in while this one waited
+            self._append_event(
+                {
+                    "type": EventType.REPEATER_COMMAND_RESPONSE,
+                    "data": {"peer_name": peer_name, "late": True, "response_text": text},
+                }
+            )
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
@@ -1488,6 +1511,8 @@ class MeshcoreClient(MeshcoreService):
     # --- remote repeater management (binary requests; needs a login) -------
 
     def _repeater_request(self, peer_name: str, req_type: int, data: bytes = b"") -> bytes | None:
+        if peer_name not in self._repeater_sessions:
+            return None  # the repeater answers only a logged-in client
         if not self._connected:
             self.connect()
         return self._run_async(
