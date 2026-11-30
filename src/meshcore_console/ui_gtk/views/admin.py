@@ -670,6 +670,7 @@ class AdminView(Gtk.Box):
         """Reboot sits next to harmless quick commands; one slip of the
         trackball shouldn't take a remote repeater offline."""
         name = self._selected_repeater.display_name if self._selected_repeater else "repeater"
+        bound = self._reboot_binding()
         dialog = build_alert_dialog(
             self.get_root(),
             f"Reboot {name}?",
@@ -680,11 +681,25 @@ class AdminView(Gtk.Box):
         dialog.set_response_appearance("reboot", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.set_default_response("cancel")
         dialog.set_close_response("cancel")
-        dialog.connect(
-            "response",
-            lambda _d, response: self._send_command("reboot") if response == "reboot" else None,
-        )
+
+        def on_response(_dialog: object, response: str) -> None:
+            if response != "reboot":
+                return
+            if bound is None or self._reboot_binding() != bound:
+                self._append_console_error("The repeater or its login changed; not rebooted.")
+                return
+            self._send_command("reboot")
+
+        dialog.connect("response", on_response)
         present_dialog(dialog, self.get_root())
+
+    def _reboot_binding(self) -> tuple | None:
+        """The repeater and the login a reboot was confirmed for."""
+        if self._selected_repeater is None:
+            return None
+        name = self._selected_repeater.display_name
+        state = self._service.get_repeater_login_state(name)
+        return None if state is None else (name, state.logged_in_at)
 
     def _on_cmd_activate(self, _entry: Gtk.Entry) -> None:
         text = self._cmd_entry.get_text().strip()
