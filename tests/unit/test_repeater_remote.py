@@ -165,7 +165,29 @@ def _client(tmp_path, monkeypatch, replies: dict[int, list[bytes]]):
         return replies[req_type].pop(0)
 
     monkeypatch.setattr(client._session, "repeater_request", repeater_request, raising=False)
+    from meshcore_console.core.models import RepeaterLoginState
+
+    for name in ("Bergblick", "DF9ES_Home"):
+        client._repeater_sessions[name] = RepeaterLoginState(peer_name=name, is_admin=True)
     return client, requests
+
+
+def test_nothing_goes_to_a_repeater_without_a_login(tmp_path, monkeypatch) -> None:
+    # A disconnect ends every login; Settings may still be sending a batch.
+    client, requests = _client(tmp_path, monkeypatch, {})
+    sent: list[str] = []
+
+    async def send_repeater_cli(peer_name, command, timeout=15.0):
+        sent.append(command)
+        return {"success": True, "response_text": "OK"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send_repeater_cli, raising=False)
+    client._repeater_sessions.clear()
+
+    result = client.send_repeater_command("Bergblick", "set af 2")
+    assert result["success"] is False and result["reason"] == "Not logged in"
+    assert client.get_repeater_status("Bergblick") is None
+    assert sent == [] and requests == []
 
 
 def test_replies_to_earlier_commands_reach_the_console_as_late(tmp_path, monkeypatch) -> None:
