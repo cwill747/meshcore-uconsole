@@ -168,6 +168,25 @@ def _client(tmp_path, monkeypatch, replies: dict[int, list[bytes]]):
     return client, requests
 
 
+def test_replies_to_earlier_commands_reach_the_console_as_late(tmp_path, monkeypatch) -> None:
+    from meshcore_console.core.enums import EventType
+
+    client, _requests = _client(tmp_path, monkeypatch, {})
+
+    async def send_repeater_cli(peer_name, command, timeout=15.0):
+        return {"success": True, "response_text": "> 1.0", "stray_replies": ["OK"]}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send_repeater_cli, raising=False)
+    result = client.send_repeater_command("Bergblick", "get af")
+
+    assert result["response_text"] == "> 1.0"
+    shown = [
+        e["data"] for e in client._event_buffer if e["type"] == EventType.REPEATER_COMMAND_RESPONSE
+    ]
+    assert shown[0] == {"peer_name": "Bergblick", "late": True, "response_text": "OK"}
+    assert shown[1]["response_text"] == "> 1.0" and "late" not in shown[1]
+
+
 def test_neighbours_are_fetched_page_by_page_and_named(tmp_path, monkeypatch) -> None:
     from meshcore_console.core.enums import EventType
 

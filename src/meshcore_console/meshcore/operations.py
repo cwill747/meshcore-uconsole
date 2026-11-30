@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
+import random
+import re
 import struct
 import time
 from typing import Callable
@@ -15,6 +18,23 @@ from meshcore_console.core.types import (
 )
 
 TXT_TYPE_CLI_DATA = 1
+
+# CLI reply tags (send_repeater_command): two base-36 digits, counted from a
+# random start so a reply to a command sent before a restart doesn't match.
+_TAG_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
+_TAG_COUNT = len(_TAG_DIGITS) ** 2
+_cli_tags = itertools.count(random.randrange(_TAG_COUNT))
+_TAG_RE = re.compile(r"[0-9a-z]{2}\|")
+
+
+def next_cli_tag() -> str:
+    n = next(_cli_tags) % _TAG_COUNT
+    return _TAG_DIGITS[n // len(_TAG_DIGITS)] + _TAG_DIGITS[n % len(_TAG_DIGITS)]
+
+
+def strip_cli_tag(text: str) -> str:
+    """A CLI reply without the tag the repeater reflected."""
+    return text[3:] if _TAG_RE.match(text) else text
 
 
 def _resolve_contact(node: MeshNodeProtocol, peer_name: str) -> object:
@@ -362,32 +382,58 @@ async def send_repeater_command(
     command: str,
     timeout: float = 15.0,
     timestamp: int | None = None,
+    tag: str | None = None,
 ) -> dict:
-    """Send a CLI command to a repeater and wait for the response."""
+    """Send a CLI command to a repeater and wait for its reply.
+
+    A reply carries no reference to its command, so one that arrives after
+    its command timed out could pass for the reply to the next.  The command
+    goes out as "<tag>|<command>": repeater firmware reflects such a prefix
+    at the start of its reply (CommonCLI, "optional prefix (for companion
+    radio CLI)"), and only the reply with this command's tag completes it.
+    Replies with another tag come back in ``stray_replies``.  ``tag`` is two
+    characters, by default the next from ``next_cli_tag()``; a command of
+    fewer than 2 characters goes out untagged (firmware strips a prefix only
+    from a longer one) and takes any reply.
+    """
     from openhop_core.protocol.packet_builder import PacketBuilder
 
     contact = _text_message_contact(_resolve_contact(node, peer_name))
+    body = command.lstrip()  # firmware skips leading spaces before the tag, not after
+    if tag is None:
+        tag = next_cli_tag()
+    if len(body) < 2:
+        tag = ""
+    prefix = f"{tag}|" if tag else ""
 
     text_handler = node.dispatcher.text_message_handler
     response_event = asyncio.Event()
     response_data: dict = {"text": None}
+    stray: list[str] = []
 
     expected_key = contact.public_key
+    pubkey = bytes.fromhex(expected_key)
 
     def _on_response(message_text: str, sender_contact: object) -> None:
         sender_key = getattr(sender_contact, "public_key", None)
         if sender_key is not None and sender_key != expected_key:
             return
-        response_data["text"] = message_text
+        if not message_text.startswith(prefix):
+            # A reply to an earlier command.  openhop_core removed this
+            # waiter before calling it (one reply completes one command):
+            # wait on for this command's own reply.
+            stray.append(strip_cli_tag(message_text))
+            text_handler.register_command_response(pubkey, _on_response)
+            return
+        response_data["text"] = message_text[len(prefix) :]
         response_event.set()
 
-    pubkey = bytes.fromhex(expected_key)
     text_handler.register_command_response(pubkey, _on_response)
     try:
         pkt, _crc = PacketBuilder.create_text_message(
             contact=contact,
             local_identity=node.identity,
-            message=command,
+            message=prefix + body,
             message_type=_route_type(contact),
             txt_type=TXT_TYPE_CLI_DATA,
             timestamp=timestamp,
@@ -399,6 +445,7 @@ async def send_repeater_command(
             "repeater": peer_name,
             "command": command,
             "response_text": response_data["text"],
+            "stray_replies": stray,
         }
     except asyncio.TimeoutError:
         return {
@@ -407,6 +454,7 @@ async def send_repeater_command(
             "command": command,
             "response_text": None,
             "reason": "Command response timeout",
+            "stray_replies": stray,
         }
     finally:
         text_handler.unregister_command_response(pubkey, _on_response)

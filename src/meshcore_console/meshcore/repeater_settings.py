@@ -160,7 +160,7 @@ UNSUPPORTED = object()  # parse_get_reply(): the firmware doesn't know the key
 def parse_get_reply(reply: str | None) -> str | object | None:
     """The value from a ``get`` reply ("> 869.618,62.5,8,8"); UNSUPPORTED when
     the firmware doesn't know the key ("??: key", "> unknown", an error); None
-    for anything else, e.g. a late reply to an earlier command."""
+    for anything else."""
     if reply is None:
         return None
     if reply.startswith(">"):
@@ -252,9 +252,8 @@ class ReadResult:
 def read_settings(run: RunCommand, keys: list[str]) -> ReadResult:
     """``get`` each key in turn.
 
-    Stops at the first key without a usable reply: CLI replies carry no
-    request id, so a reply arriving after its timeout would otherwise be
-    taken for the answer to the next key."""
+    Stops at the first key without a usable reply: the repeater is out of
+    reach or busy, and every further key would wait out its own timeout."""
     result = ReadResult()
     for key in keys:
         reply = run(f"get {key}")
@@ -278,7 +277,7 @@ class ApplyResult:
 
 def apply_settings(run: RunCommand, changes: list[tuple[str, str]]) -> list[ApplyResult]:
     """Send ``(command, key)`` pairs in turn; stops after the first one without
-    a reply (same reason as read_settings)."""
+    a reply: no further change goes out while the repeater doesn't answer."""
     results: list[ApplyResult] = []
     for command, key in changes:
         reply = run(command)

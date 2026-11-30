@@ -4,8 +4,8 @@ Overview, Neighbours, Settings and Access fetch from the selected repeater
 over the air.  Nothing polls: a tab loads when it is first shown after a
 login, and again only on Refresh/Load.  Each request takes seconds on
 LoRa, so they all go through one RepeaterJobs queue of length one, shared
-with the console (CLI replies carry no request id, so overlapping commands
-could swap their answers).
+with the console (openhop_core also waits for one CLI reply per repeater at
+a time).
 """
 
 from __future__ import annotations

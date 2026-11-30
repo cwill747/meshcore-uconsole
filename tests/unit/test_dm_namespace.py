@@ -177,7 +177,7 @@ def test_messages_pair_with_their_own_packet(tmp_path, monkeypatch) -> None:
 
 def test_late_cli_reply_goes_to_admin_not_a_dm_thread(tmp_path, monkeypatch) -> None:
     client, _sent = _client(tmp_path, monkeypatch)
-    reply = {"sender_name": "Bergblick", "message_text": "v1.18.0", "txt_type": 1}
+    reply = {"sender_name": "Bergblick", "message_text": "q7|v1.18.0", "txt_type": 1}
     client._process_message_event(reply, EventType.MESH_MESSAGE_NEW)
 
     assert client.list_messages_for_channel("dm:bergblick") == []

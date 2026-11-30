@@ -21,11 +21,13 @@ from openhop_core.protocol.identity import LocalIdentity
 from meshcore_console.meshcore.contact_book import Contact, ContactBook
 from meshcore_console.meshcore.discovery import decode_owner_reply
 from meshcore_console.meshcore.operations import (
+    next_cli_tag,
     request_owner_info,
     request_telemetry,
     send_login,
     send_logout,
     send_repeater_command,
+    strip_cli_tag,
 )
 
 
@@ -97,9 +99,15 @@ class FakeLoginHandler:
 
 
 class FakeTextHandler:
-    def __init__(self, contact: Contact) -> None:
+    """CLI replies the way openhop_core's TextMessageHandler hands them out:
+    one waiter per key, removed before it is called; a reply with no waiter
+    is delivered as a message (``delivered``)."""
+
+    def __init__(self, contact: Contact, replies: tuple[str, ...] = ("v1.18.0",)) -> None:
         self.contact = contact
+        self.replies = list(replies)
         self.pending: dict[bytes, object] = {}
+        self.delivered: list[str] = []
 
     def register_command_response(self, pubkey, callback) -> None:
         self.pending[bytes(pubkey)] = callback
@@ -109,8 +117,13 @@ class FakeTextHandler:
             del self.pending[bytes(pubkey)]
 
     def reply(self) -> None:
-        for callback in list(self.pending.values()):
-            callback("v1.18.0", self.contact)
+        for text in self.replies:
+            key = bytes.fromhex(self.contact.public_key)
+            callback = self.pending.pop(key, None)
+            if callback is None:
+                self.delivered.append(text)
+            else:
+                callback(text, self.contact)
 
 
 class FakeDispatcher:
@@ -180,17 +193,92 @@ def test_login_registers_by_pubkey_and_always_clears_the_password() -> None:
     assert key[0] not in lh_fail.passwords
 
 
-def test_cli_command_registers_by_pubkey() -> None:
+def cli_node(*replies: str) -> tuple[FakeNode, FakeTextHandler]:
     contact, _key = repeater_contact()
     node = FakeNode(contact)
-    th = FakeTextHandler(contact)
+    th = FakeTextHandler(contact, replies)
     node.dispatcher = FakeDispatcher([th])
     node.dispatcher.text_message_handler = th
+    return node, th
 
-    result = run(send_repeater_command(node=node, peer_name="Bergblick", command="ver", timeout=1))
 
+def sent_texts(monkeypatch) -> list[str]:
+    """The text of each CLI command built, before encryption."""
+    from openhop_core.protocol.packet_builder import PacketBuilder
+
+    texts: list[str] = []
+    build = PacketBuilder.create_text_message
+
+    def create_text_message(**kw):
+        texts.append(kw["message"])
+        return build(**kw)
+
+    monkeypatch.setattr(PacketBuilder, "create_text_message", staticmethod(create_text_message))
+    return texts
+
+
+def test_cli_command_registers_by_pubkey(monkeypatch) -> None:
+    node, th = cli_node("a1|v1.18.0")
+    texts = sent_texts(monkeypatch)
+
+    result = run(
+        send_repeater_command(node=node, peer_name="Bergblick", command="ver", timeout=1, tag="a1")
+    )
+
+    assert texts == ["a1|ver"]  # the repeater reflects "a1|" in its reply
     assert result["success"] is True and result["response_text"] == "v1.18.0"
+    assert result["stray_replies"] == []
     assert th.pending == {}
+
+
+def test_a_late_reply_does_not_complete_the_next_command() -> None:
+    # "set af 2" timed out; its "OK" arrives while "get af" waits
+    node, th = cli_node("k3|OK", "a1|> 1.0")
+
+    result = run(
+        send_repeater_command(
+            node=node, peer_name="Bergblick", command="get af", timeout=1, tag="a1"
+        )
+    )
+
+    assert result["success"] is True and result["response_text"] == "> 1.0"
+    assert result["stray_replies"] == ["OK"]
+    assert th.pending == {} and th.delivered == []
+
+
+def test_only_a_late_reply_times_the_command_out() -> None:
+    node, th = cli_node("k3|OK")
+
+    result = run(
+        send_repeater_command(
+            node=node, peer_name="Bergblick", command="set af 2", timeout=0.2, tag="a1"
+        )
+    )
+
+    assert result["success"] is False and result["response_text"] is None
+    assert result["stray_replies"] == ["OK"]
+    assert th.pending == {}  # the re-armed waiter is gone too
+
+
+def test_a_one_character_command_goes_untagged(monkeypatch) -> None:
+    # firmware strips "xy|" only when 2+ characters follow it
+    node, _th = cli_node("Unknown command")
+    texts = sent_texts(monkeypatch)
+
+    result = run(
+        send_repeater_command(node=node, peer_name="Bergblick", command="?", timeout=1, tag="a1")
+    )
+
+    assert texts == ["?"]
+    assert result["response_text"] == "Unknown command"
+
+
+def test_cli_tags_change_per_command_and_strip_off() -> None:
+    tags = [next_cli_tag() for _ in range(3)]
+    assert len(set(tags)) == 3
+    assert all(len(t) == 2 and t.isalnum() and t == t.lower() for t in tags)
+    assert strip_cli_tag(f"{tags[0]}|> 869.618") == "> 869.618"
+    assert strip_cli_tag("> 869.618") == "> 869.618"
 
 
 def test_logout_is_local_only() -> None:
