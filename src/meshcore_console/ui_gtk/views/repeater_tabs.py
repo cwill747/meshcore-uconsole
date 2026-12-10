@@ -4,8 +4,8 @@ Overview, Neighbours, Settings and Access fetch from the selected repeater
 over the air.  Nothing polls: a tab loads when it is first shown after a
 login, and again only on Refresh/Load.  Each request takes seconds on
 LoRa, so they all go through one RepeaterJobs queue of length one, shared
-with the console (CLI replies carry no request id, so overlapping commands
-could swap their answers).
+with the console (openhop_core also waits for one CLI reply per repeater at
+a time).
 """
 
 from __future__ import annotations
@@ -224,17 +224,32 @@ class _RemoteTab(Gtk.Box):
     def _actions(self) -> list[Gtk.Widget]:
         return []
 
+    def _binding(self) -> tuple | None:
+        """The repeater and the login a request belongs to."""
+        return None if self._peer_name is None else (self._peer_name, _login_key(self._state))
+
     def _start(
-        self, busy_text: str, work: Callable[[str], Any], done: Callable[[Any], None]
+        self,
+        busy_text: str,
+        work: Callable[[str], Any],
+        done: Callable[[Any], None],
+        bound: tuple | None = None,
     ) -> bool:
-        """Run ``work(peer_name)``; ``done(result)`` only if the same repeater
-        is still selected."""
-        peer_name = self._peer_name
-        if peer_name is None:
+        """Run ``work(peer_name)``; ``done(result)`` only while the same
+        repeater is selected under the same login (after a logout or a new
+        login the result is stale).  ``bound`` is ``_binding()`` from when a
+        change was asked for: if the selection or the login has changed since
+        (e.g. while a confirmation was open), nothing is sent."""
+        binding = self._binding()
+        if binding is None:
             return False
+        if not self.allowed or (bound is not None and bound != binding):
+            self._note.set_text("The repeater or its login changed; nothing was sent.")
+            return False
+        peer_name = binding[0]
 
         def finished(result: Any, error: str | None) -> None:
-            if peer_name != self._peer_name:
+            if self._binding() != binding:
                 return
             for child in self._actions():
                 child.set_sensitive(self.allowed)
@@ -253,7 +268,8 @@ class _RemoteTab(Gtk.Box):
 
 
 def _login_key(state: RepeaterLoginState | None) -> tuple | None:
-    return None if state is None else (state.is_admin,)
+    """One login: a new one, even with the same rights, is another key."""
+    return None if state is None else (state.logged_in_at, state.is_admin)
 
 
 def _button(label: str, callback: Callable[[], None], css: str | None = None) -> Gtk.Button:
@@ -735,6 +751,7 @@ class SettingsTab(_RemoteTab):
         )
 
     def apply_group(self, group: _Group) -> None:
+        bound = self._binding()  # the values were read under this login
         changes: list[tuple[str, str]] = []
         bad = False
         for f in group.fields:
@@ -765,12 +782,14 @@ class SettingsTab(_RemoteTab):
                 "this device's, you lose contact with the repeater until they are "
                 "fixed on site.",
                 "Change",
-                lambda: self._send_changes(group, changes),
+                lambda: self._send_changes(group, changes, bound),
             )
         else:
-            self._send_changes(group, changes)
+            self._send_changes(group, changes, bound)
 
-    def _send_changes(self, group: _Group, changes: list[tuple[str, str]]) -> None:
+    def _send_changes(
+        self, group: _Group, changes: list[tuple[str, str]], bound: tuple | None
+    ) -> None:
         by_key = {f.setting.key: f for f in group.fields}
         sent = {k: c.split(" ", 2)[2] for c, k in changes if c.startswith("set ")}
 
@@ -799,6 +818,7 @@ class SettingsTab(_RemoteTab):
                 lambda c: self._service.send_repeater_command(peer, c), changes
             ),
             done,
+            bound,
         )
 
     def _use_my_position(self) -> None:
@@ -815,6 +835,7 @@ class SettingsTab(_RemoteTab):
         identity.note.set_text("Position filled in; Apply sends it.")
 
     def _change_admin_password(self) -> None:
+        bound = self._binding()
         pw1, pw2 = self._pw1.get_text(), self._pw2.get_text()
         if pw1 != pw2:
             self._pw_note.set_text("The two entries differ.")
@@ -828,10 +849,10 @@ class SettingsTab(_RemoteTab):
             "Change the admin password?",
             "Your current session stays logged in. Log in with the new password next time.",
             "Change",
-            lambda: self._send_password(command),
+            lambda: self._send_password(command, bound),
         )
 
-    def _send_password(self, command: str) -> None:
+    def _send_password(self, command: str, bound: tuple | None) -> None:
         peer = self._peer_name
 
         def done(result: dict) -> None:
@@ -855,6 +876,7 @@ class SettingsTab(_RemoteTab):
             "Changing the admin password...",
             lambda p: self._service.send_repeater_command(p, command),
             done,
+            bound,
         )
 
     def _confirm(self, heading: str, body: str, verb: str, then: Callable[[], None]) -> None:

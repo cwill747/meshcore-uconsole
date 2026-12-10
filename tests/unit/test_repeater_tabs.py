@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
+from meshcore_console.core.models import RepeaterLoginState
 from meshcore_console.ui_gtk.views.repeater_tabs import (
+    _login_key,
     format_duration,
     sort_neighbours,
     status_rows,
@@ -41,3 +45,15 @@ def test_neighbour_sort_orders() -> None:
     ]
     assert [n["pubkey"] for n in sort_neighbours(ns, "heard")] == ["b", "c", "a"]
     assert [n["pubkey"] for n in sort_neighbours(ns, "signal")] == ["a", "c", "b"]
+
+
+def test_a_new_login_is_another_session_even_with_the_same_rights() -> None:
+    # Tab results and confirmed changes are bound to this key: a result from
+    # before a logout and new login must not fill the form of the new one.
+    first = RepeaterLoginState(peer_name="Bergblick", is_admin=True)
+    again = RepeaterLoginState(
+        peer_name="Bergblick", is_admin=True, logged_in_at=first.logged_in_at + timedelta(seconds=1)
+    )
+    assert _login_key(first) == _login_key(first)
+    assert _login_key(again) != _login_key(first)
+    assert _login_key(None) is None
