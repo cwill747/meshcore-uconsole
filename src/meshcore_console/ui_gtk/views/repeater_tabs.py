@@ -4,8 +4,8 @@ Overview, Neighbours, Settings and Access fetch from the selected repeater
 over the air.  Nothing polls: a tab loads when it is first shown after a
 login, and again only on Refresh/Load.  Each request takes seconds on
 LoRa, so they all go through one RepeaterJobs queue of length one, shared
-with the console (CLI replies carry no request id, so overlapping commands
-could swap their answers).
+with the console (openhop_core also waits for one CLI reply per repeater at
+a time).
 """
 
 from __future__ import annotations
@@ -23,9 +23,11 @@ from gi.repository import Adw, GLib, Gtk, Pango
 from meshcore_console.meshcore import repeater_settings as rs
 from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
 from meshcore_console.ui_gtk.helpers import clear_children
+from meshcore_console.ui_gtk.node_actions import copy_text, node_actions
+from meshcore_console.ui_gtk.widgets.context_menu import MenuAction, attach_context_menu
 
 if TYPE_CHECKING:
-    from meshcore_console.core.models import RepeaterLoginState
+    from meshcore_console.core.models import Peer, RepeaterLoginState
     from meshcore_console.core.services import MeshcoreService
 
 
@@ -88,11 +90,43 @@ def status_rows(status: dict) -> list[tuple[str, str]]:
     ]
 
 
-def sort_neighbours(neighbours: list[dict], by: str) -> list[dict]:
-    """by: "heard" (most recent first) or "signal" (strongest first)."""
+def sort_neighbours(
+    neighbours: list[dict], by: str, favourites: frozenset[str] = frozenset()
+) -> list[dict]:
+    """Favourites (by key prefix) first, then by: "heard" (most recent first)
+    or "signal" (strongest first)."""
     if by == "signal":
-        return sorted(neighbours, key=lambda n: -n.get("snr", 0))
-    return sorted(neighbours, key=lambda n: n.get("secs_ago", 0))
+        return sorted(neighbours, key=lambda n: (n["pubkey"] not in favourites, -n.get("snr", 0)))
+    return sorted(neighbours, key=lambda n: (n["pubkey"] not in favourites, n.get("secs_ago", 0)))
+
+
+def favourite_prefixes(prefixes: list[str], peers: list[Peer]) -> frozenset[str]:
+    """The prefixes whose known peer is a favourite."""
+    favourites = [p for p in peers if p.is_favorite]
+    return frozenset(names_by_prefix(prefixes, favourites))
+
+
+def names_by_prefix(prefixes: list[str], peers: list[Peer]) -> dict[str, str]:
+    """The name of the known peer whose key starts with each prefix (hex).
+
+    Prefixes no known peer has are left out.  Names come from adverts, so the
+    tabs ask again as peers arrive instead of naming entries once per fetch.
+    """
+    keys = [(p.public_key.lower(), p.display_name) for p in peers if p.public_key]
+    names: dict[str, str] = {}
+    for prefix in prefixes:
+        low = prefix.lower()
+        name = next((n for key, n in keys if low and key.startswith(low)), None)
+        if name is not None:
+            names[prefix] = name
+    return names
+
+
+def prefix_label(prefix: str, name: str | None) -> tuple[str, str]:
+    """Row text and tooltip for a node the repeater names only by key prefix."""
+    if name:
+        return name, prefix
+    return f"unknown · {prefix}", f"No advert from {prefix} heard yet: its name shows once one is."
 
 
 # -- one request at a time -----------------------------------------------------
@@ -212,6 +246,9 @@ class _RemoteTab(Gtk.Box):
 
     auto_load = True
 
+    def update_names(self, peers: list[Peer]) -> None:
+        """Peers changed: name entries known only by key prefix again."""
+
     # -- for subclasses
 
     def load(self) -> bool:
@@ -224,17 +261,32 @@ class _RemoteTab(Gtk.Box):
     def _actions(self) -> list[Gtk.Widget]:
         return []
 
+    def _binding(self) -> tuple | None:
+        """The repeater and the login a request belongs to."""
+        return None if self._peer_name is None else (self._peer_name, _login_key(self._state))
+
     def _start(
-        self, busy_text: str, work: Callable[[str], Any], done: Callable[[Any], None]
+        self,
+        busy_text: str,
+        work: Callable[[str], Any],
+        done: Callable[[Any], None],
+        bound: tuple | None = None,
     ) -> bool:
-        """Run ``work(peer_name)``; ``done(result)`` only if the same repeater
-        is still selected."""
-        peer_name = self._peer_name
-        if peer_name is None:
+        """Run ``work(peer_name)``; ``done(result)`` only while the same
+        repeater is selected under the same login (after a logout or a new
+        login the result is stale).  ``bound`` is ``_binding()`` from when a
+        change was asked for: if the selection or the login has changed since
+        (e.g. while a confirmation was open), nothing is sent."""
+        binding = self._binding()
+        if binding is None:
             return False
+        if not self.allowed or (bound is not None and bound != binding):
+            self._note.set_text("The repeater or its login changed; nothing was sent.")
+            return False
+        peer_name = binding[0]
 
         def finished(result: Any, error: str | None) -> None:
-            if peer_name != self._peer_name:
+            if self._binding() != binding:
                 return
             for child in self._actions():
                 child.set_sensitive(self.allowed)
@@ -253,7 +305,8 @@ class _RemoteTab(Gtk.Box):
 
 
 def _login_key(state: RepeaterLoginState | None) -> tuple | None:
-    return None if state is None else (state.is_admin,)
+    """One login: a new one, even with the same rights, is another key."""
+    return None if state is None else (state.logged_in_at, state.is_admin)
 
 
 def _button(label: str, callback: Callable[[], None], css: str | None = None) -> Gtk.Button:
@@ -383,6 +436,8 @@ class NeighboursTab(_RemoteTab):
     def __init__(self, service: MeshcoreService, jobs: RepeaterJobs) -> None:
         super().__init__(service, jobs)
         self._neighbours: list[dict] = []
+        self._names: dict[str, str] = {}
+        self._favourites: frozenset[str] = frozenset()
         self._sort = Gtk.DropDown.new_from_strings(["Last heard", "Signal"])
         self._sort.set_tooltip_text("Sort by")
         self._sort.connect("notify::selected", lambda *_a: self._render())
@@ -403,7 +458,17 @@ class NeighboursTab(_RemoteTab):
 
     def _clear(self) -> None:
         self._neighbours = []
+        self._names = {}
+        self._favourites = frozenset()
         clear_children(self._list)
+
+    def update_names(self, peers: list[Peer]) -> None:
+        prefixes = [n["pubkey"] for n in self._neighbours]
+        names = names_by_prefix(prefixes, peers)
+        favourites = favourite_prefixes(prefixes, peers)
+        if (names, favourites) != (self._names, self._favourites):
+            self._names, self._favourites = names, favourites
+            self._render()
 
     def load(self) -> bool:
         return self._start(
@@ -416,6 +481,9 @@ class NeighboursTab(_RemoteTab):
             return
         self._loaded = True
         self._neighbours = neighbours
+        prefixes, peers = [n["pubkey"] for n in neighbours], self._service.list_peers()
+        self._names = names_by_prefix(prefixes, peers)
+        self._favourites = favourite_prefixes(prefixes, peers)
         self._note.set_text(f"{len(neighbours)} neighbour{'s' if len(neighbours) != 1 else ''}")
         self._render()
 
@@ -423,12 +491,16 @@ class NeighboursTab(_RemoteTab):
         clear_children(self._list)
         by = "signal" if self._sort.get_selected() == 1 else "heard"
         admin = self._state is not None and self._state.is_admin
-        for n in sort_neighbours(self._neighbours, by):
+        for n in sort_neighbours(self._neighbours, by, self._favourites):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             row.add_css_class("admin-repeater-row")
-            name = _cell(n.get("name") or n["pubkey"], expand=True)
-            name.set_tooltip_text(n["pubkey"])
-            if not n.get("name"):
+            known = self._names.get(n["pubkey"])
+            text, tip = prefix_label(n["pubkey"], known)
+            if n["pubkey"] in self._favourites:
+                text = f"\u2605 {text}"
+            name = _cell(text, expand=True)
+            name.set_tooltip_text(tip)
+            if not known:
                 name.add_css_class("panel-muted")
             row.append(name)
             row.append(_cell(f"{n.get('snr', 0):+.1f} dB"))
@@ -440,6 +512,17 @@ class NeighboursTab(_RemoteTab):
                 remove.connect("clicked", lambda _b, key=n["pubkey"]: self._remove(key))
                 row.append(remove)
             self._list.append(row)
+            attach_context_menu(row.get_parent(), lambda n=n: self._neighbour_actions(n["pubkey"]))
+
+    def _neighbour_actions(self, prefix: str) -> list[MenuAction]:
+        actions: list[MenuAction] = [("Copy key prefix", lambda: copy_text(self, prefix))]
+        if self._state is not None and self._state.is_admin:
+            actions.append(("Remove from the neighbour list", lambda: self._remove(prefix)))
+        name = self._names.get(prefix)
+        peer = next((p for p in self._service.list_peers() if p.display_name == name), None)
+        if peer is not None:
+            actions += node_actions(self, self._service, peer, "neighbours")
+        return actions
 
     def _remove(self, key: str) -> None:
         def done(result: dict) -> None:
@@ -468,6 +551,8 @@ class AccessTab(_RemoteTab):
 
     def __init__(self, service: MeshcoreService, jobs: RepeaterJobs) -> None:
         super().__init__(service, jobs)
+        self._entries: list[dict] = []
+        self._names: dict[str, str] = {}
         self._refresh_btn = _button("Refresh", self.load)
         self._bar.append(self._refresh_btn)
         self._grid = _grid()
@@ -479,7 +564,15 @@ class AccessTab(_RemoteTab):
         return [self._refresh_btn]
 
     def _clear(self) -> None:
+        self._entries = []
+        self._names = {}
         clear_children(self._grid)
+
+    def update_names(self, peers: list[Peer]) -> None:
+        names = names_by_prefix([e["key"] for e in self._entries], peers)
+        if names != self._names:
+            self._names = names
+            self._render()
 
     def load(self) -> bool:
         return self._start(
@@ -491,17 +584,27 @@ class AccessTab(_RemoteTab):
             self._note.set_text("No reply.")
             return
         self._loaded = True
-        self._clear()
-        me = (self._service.get_self_public_key() or "")[:12]
-        for i, e in enumerate(entries):
-            who = e.get("name") or e["key"]
-            if me and e["key"] == me:
-                who += " (you)"
-            name = _cell(who, expand=True)
-            name.set_tooltip_text(e["key"])
+        self._entries = entries
+        self._names = names_by_prefix([e["key"] for e in entries], self._service.list_peers())
+        self._note.set_text(f"{len(entries)} entr{'ies' if len(entries) != 1 else 'y'}")
+        self._render()
+
+    def _render(self) -> None:
+        clear_children(self._grid)
+        me = (self._service.get_self_public_key() or "")[:12].lower()
+        for i, e in enumerate(self._entries):
+            if me and e["key"].lower() == me:
+                text, tip = f"{self._service.get_settings().node_name} (you)", e["key"]
+                known = True
+            else:
+                known = e["key"] in self._names
+                text, tip = prefix_label(e["key"], self._names.get(e["key"]))
+            name = _cell(text, expand=True)
+            name.set_tooltip_text(tip)
+            if not known:
+                name.add_css_class("panel-muted")
             self._grid.attach(name, 0, i, 1, 1)
             self._grid.attach(_cell(e["role"], "panel-muted"), 1, i, 1, 1)
-        self._note.set_text(f"{len(entries)} entr{'ies' if len(entries) != 1 else 'y'}")
 
 
 # -- Settings ------------------------------------------------------------------
@@ -735,6 +838,7 @@ class SettingsTab(_RemoteTab):
         )
 
     def apply_group(self, group: _Group) -> None:
+        bound = self._binding()  # the values were read under this login
         changes: list[tuple[str, str]] = []
         bad = False
         for f in group.fields:
@@ -765,12 +869,14 @@ class SettingsTab(_RemoteTab):
                 "this device's, you lose contact with the repeater until they are "
                 "fixed on site.",
                 "Change",
-                lambda: self._send_changes(group, changes),
+                lambda: self._send_changes(group, changes, bound),
             )
         else:
-            self._send_changes(group, changes)
+            self._send_changes(group, changes, bound)
 
-    def _send_changes(self, group: _Group, changes: list[tuple[str, str]]) -> None:
+    def _send_changes(
+        self, group: _Group, changes: list[tuple[str, str]], bound: tuple | None
+    ) -> None:
         by_key = {f.setting.key: f for f in group.fields}
         sent = {k: c.split(" ", 2)[2] for c, k in changes if c.startswith("set ")}
 
@@ -799,6 +905,7 @@ class SettingsTab(_RemoteTab):
                 lambda c: self._service.send_repeater_command(peer, c), changes
             ),
             done,
+            bound,
         )
 
     def _use_my_position(self) -> None:
@@ -815,6 +922,7 @@ class SettingsTab(_RemoteTab):
         identity.note.set_text("Position filled in; Apply sends it.")
 
     def _change_admin_password(self) -> None:
+        bound = self._binding()
         pw1, pw2 = self._pw1.get_text(), self._pw2.get_text()
         if pw1 != pw2:
             self._pw_note.set_text("The two entries differ.")
@@ -828,10 +936,10 @@ class SettingsTab(_RemoteTab):
             "Change the admin password?",
             "Your current session stays logged in. Log in with the new password next time.",
             "Change",
-            lambda: self._send_password(command),
+            lambda: self._send_password(command, bound),
         )
 
-    def _send_password(self, command: str) -> None:
+    def _send_password(self, command: str, bound: tuple | None) -> None:
         peer = self._peer_name
 
         def done(result: dict) -> None:
@@ -855,6 +963,7 @@ class SettingsTab(_RemoteTab):
             "Changing the admin password...",
             lambda p: self._service.send_repeater_command(p, command),
             done,
+            bound,
         )
 
     def _confirm(self, heading: str, body: str, verb: str, then: Callable[[], None]) -> None:

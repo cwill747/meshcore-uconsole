@@ -17,11 +17,19 @@ from gi.repository import GLib, Gtk, Pango
 
 from meshcore_console.core.enums import AnalyzerFilter, EventType
 from meshcore_console.core.packets import get_handler
+from meshcore_console.core.search import text_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
+from meshcore_console.ui_gtk.node_actions import copy_text, node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
-from meshcore_console.ui_gtk.widgets import DaySeparator, DetailBlock, PathVisualization
+from meshcore_console.ui_gtk.widgets import (
+    DaySeparator,
+    DetailBlock,
+    ListSearch,
+    PathVisualization,
+)
+from meshcore_console.ui_gtk.widgets.context_menu import MenuAction, attach_context_menu
 from meshcore_console.ui_gtk.widgets.node_badge import STYLE_DEFAULT, STYLE_SELF
 
 
@@ -58,16 +66,35 @@ class PacketRecord:
     transport_codes: list[int] | None = None
 
 
+def type_matches(packet_type: str, active: AnalyzerFilter) -> bool:
+    if active == AnalyzerFilter.ALL:
+        return True
+    if active.value == "PATH":
+        return "PATH" in packet_type or "TRACE" in packet_type
+    return active.value in packet_type
+
+
+def packet_matches(record: PacketRecord, query: str) -> bool:
+    """Search: part of the node, content or hash, or a hop of the path
+    (so "13" lists the packets that hop 13 relayed)."""
+    q = query.strip().casefold()
+    if not q:
+        return True
+    return text_matches(q, record.node, record.content, record.packet_hash) or any(
+        hop.casefold().startswith(q) for hop in record.path_hops
+    )
+
+
 class AnalyzerView(Gtk.Box):
     # Column widths in characters -- sized to fit content at any monospace font.
-    COL_TIME_CHARS = 11  # HH:MM:SS.mm
+    COL_TIME_CHARS = 8  # HH:MM:SS (the details show the hundredths)
     COL_TYPE_CHARS = 4  # Short labels: GRPT, RESP, CTRL, etc.
-    COL_NODE_CHARS = 14  # display name cap
+    COL_NODE_CHARS = 17  # display name cap
     COL_ROUTE_CHARS = 3  # "D" or "2R"
     COL_SIGNAL_CHARS = 14  # -112 / -9.00 + padding
 
     def __init__(self, service: MeshcoreService, event_store: UiEventStore, layout: Layout) -> None:
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self._service = service
         self._event_store = event_store
         self._layout = layout
@@ -79,15 +106,17 @@ class AnalyzerView(Gtk.Box):
         self._render_pending = False
         self._dedupe = False
         self._active_filter = AnalyzerFilter.ALL
+        self._query = ""
 
-        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        toolbar.add_css_class("panel-card")
+        # One slim row of filter chips: the card it used to sit in took a
+        # fifth of the 576 px tall screen.
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         toolbar.add_css_class("analyzer-toolbar")
         self.append(toolbar)
 
         # The filters scroll sideways instead of widening the window past a
         # 1024 px screen.
-        filters = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        filters = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         filter_scroll = Gtk.ScrolledWindow()
         filter_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         filter_scroll.set_propagate_natural_width(True)
@@ -117,9 +146,16 @@ class AnalyzerView(Gtk.Box):
         self._pause_icon = Gtk.Image.new_from_icon_name("media-playback-pause-symbolic")
         self._pause.set_child(self._pause_icon)
         self._pause.add_css_class("circular")
+        self._pause.add_css_class("flat")
         self._pause.set_tooltip_text("Pause stream")
         self._pause.connect("toggled", self._on_pause_toggled)
         toolbar.append(self._pause)
+
+        # Typing in the view (or Ctrl+F) searches the packets
+        self._search = ListSearch(
+            self, "Search packets by node, text, hash or path hop", self._on_search_changed
+        )
+        self.append(self._search)
 
         # Main content area with stream and details overlay
         center_overlay = Gtk.Overlay.new()
@@ -127,16 +163,16 @@ class AnalyzerView(Gtk.Box):
         center_overlay.set_vexpand(True)
         self.append(center_overlay)
 
-        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        center = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         center.set_hexpand(True)
         center.set_vexpand(True)
         center_overlay.set_child(center)
 
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         header.add_css_class("analyzer-stream-header")
-        # Align with stream rows: panel-card padding (14px) + row border (3px) + row margin (4px)
-        header.set_margin_start(21)
-        header.set_margin_end(18)
+        # Align with stream rows: stream padding (6px) + row border (3px) + row margin (4px)
+        header.set_margin_start(13)
+        header.set_margin_end(10)
         header.append(self._header_label("TIME", self.COL_TIME_CHARS))
         header.append(self._header_label("TYPE", self.COL_TYPE_CHARS))
         header.append(self._header_label("NODE", self.COL_NODE_CHARS))
@@ -219,6 +255,28 @@ class AnalyzerView(Gtk.Box):
 
     def _on_dedupe_toggled(self, button: Gtk.ToggleButton) -> None:
         self._dedupe = button.get_active()
+        self._refresh_all()
+
+    def start_search(self) -> None:
+        self._search.start()
+
+    def search_for(self, text: str) -> None:
+        """Show only the packets matching ``text`` (for navigate())."""
+        self._search.set_query(text)
+
+    def _packet_actions(self, row: Gtk.ListBoxRow, packet: PacketRecord) -> list[MenuAction]:
+        actions: list[MenuAction] = [("Show details", lambda: self._stream.select_row(row))]
+        if packet.node != "Unknown":
+            actions.append(("Only this node's packets", lambda: self.search_for(packet.node)))
+        if packet.raw_hex:
+            actions.append(("Copy packet as hex", lambda: copy_text(self, packet.raw_hex)))
+        peer = next((p for p in self._service.list_peers() if p.display_name == packet.node), None)
+        if peer is not None:
+            actions += node_actions(self, self._service, peer, "analyzer")
+        return actions
+
+    def _on_search_changed(self, query: str) -> None:
+        self._query = query
         self._refresh_all()
 
     def _on_filter_clicked(self, _button: Gtk.ToggleButton, filter_type: AnalyzerFilter) -> None:
@@ -509,16 +567,7 @@ class AnalyzerView(Gtk.Box):
         return now.format("%H:%M:%S.%f")[:11], now.format("%Y-%m-%d")
 
     def _filtered_packets(self) -> list[PacketRecord]:
-        if self._active_filter == AnalyzerFilter.ALL:
-            packets = list(self._packets)
-        else:
-            filter_val = self._active_filter.value
-            if filter_val == "PATH":
-                packets = [
-                    p for p in self._packets if "PATH" in p.packet_type or "TRACE" in p.packet_type
-                ]
-            else:
-                packets = [p for p in self._packets if filter_val in p.packet_type]
+        packets = [p for p in self._packets if self._matches_filter(p)]
         if self._dedupe:
             seen: set[str] = set()
             deduped: list[PacketRecord] = []
@@ -532,13 +581,10 @@ class AnalyzerView(Gtk.Box):
         return packets
 
     def _matches_filter(self, record: PacketRecord) -> bool:
-        """Check if a record matches the current active filter."""
-        if self._active_filter == AnalyzerFilter.ALL:
-            return True
-        filter_val = self._active_filter.value
-        if filter_val == "PATH":
-            return "PATH" in record.packet_type or "TRACE" in record.packet_type
-        return filter_val in record.packet_type
+        """Check if a record matches the type filter and the search."""
+        return packet_matches(record, self._query) and type_matches(
+            record.packet_type, self._active_filter
+        )
 
     def _refresh_all(self) -> None:
         self._refresh_stream()
@@ -613,12 +659,10 @@ class AnalyzerView(Gtk.Box):
 
         line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         line.add_css_class("analyzer-stream-row")
-        line.set_margin_top(4)
-        line.set_margin_bottom(4)
         line.set_margin_start(4)
         line.set_margin_end(4)
 
-        time_label = Gtk.Label(label=packet.timestamp[:11])
+        time_label = Gtk.Label(label=packet.timestamp[: self.COL_TIME_CHARS])
         time_label.add_css_class("panel-muted")
         time_label.set_xalign(0)
         time_label.set_width_chars(self.COL_TIME_CHARS)
@@ -639,6 +683,7 @@ class AnalyzerView(Gtk.Box):
         line.append(type_label)
 
         node_label = Gtk.Label(label=packet.node)
+        node_label.set_tooltip_text(packet.node)
         node_label.set_xalign(0)
         node_label.set_width_chars(self.COL_NODE_CHARS)
         node_label.set_max_width_chars(self.COL_NODE_CHARS)
@@ -677,6 +722,7 @@ class AnalyzerView(Gtk.Box):
         line.append(sig_label)
 
         row.set_child(line)
+        attach_context_menu(row, lambda: self._packet_actions(row, packet))
         return row
 
     def _refresh_stream(self) -> None:
