@@ -1524,7 +1524,11 @@ class MeshcoreClient(MeshcoreService):
         from openhop_core.companion.binary_parsing import parse_binary_response
         from openhop_core.companion.constants import BinaryReqType
 
+        login = self.get_repeater_login_state(peer_name)
         data = self._repeater_request(peer_name, BinaryReqType.STATUS)
+        if data is None and login is not None and self.get_repeater_login_state(peer_name) is login:
+            logger.debug("No status reply; retrying once under the same login")
+            data = self._repeater_request(peer_name, BinaryReqType.STATUS)
         if data is None:
             return None
         key_prefix = self._repeater_key(peer_name)[:12] or "000000000000"
