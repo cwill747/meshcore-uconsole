@@ -27,13 +27,21 @@ def is_dm_channel_id(channel_id: str) -> bool:
 PUBLIC_KEY_HEX_LEN = 64  # a MeshCore node key: 32 bytes
 
 
+def is_public_key(value: str | None) -> bool:
+    return (
+        value is not None
+        and len(value) == PUBLIC_KEY_HEX_LEN
+        and all(c in "0123456789abcdefABCDEF" for c in value)
+    )
+
+
 def dm_thread_key(channel_id: str) -> str | None:
     """The peer's public key a DM thread is bound to (``dm:<key>``), or None
     for a thread keyed by name (a peer whose key was not known)."""
     if not is_dm_channel_id(channel_id):
         return None
     rest = channel_id[len(DM_PREFIX) :].lower()
-    if len(rest) == PUBLIC_KEY_HEX_LEN and all(c in "0123456789abcdef" for c in rest):
+    if is_public_key(rest):
         return rest
     return None
 

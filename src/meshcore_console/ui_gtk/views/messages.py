@@ -10,7 +10,7 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, GLib, Gtk, Pango
 
-from meshcore_console.core.models import Channel, Message, Peer
+from meshcore_console.core.models import Channel, Message, Peer, is_public_key
 from meshcore_console.core.search import best_matches, text_matches
 from meshcore_console.core.radio import snr_to_quality
 from meshcore_console.core.services import MeshcoreService
@@ -62,6 +62,10 @@ def messages_after(messages: list[Message], last_id: str | None) -> list[Message
     return None
 
 
+def _can_dm(peer: Peer) -> bool:
+    return not peer.is_repeater and is_public_key(peer.public_key)
+
+
 def dm_candidates(peers: list[Peer], query: str = "", self_key: str | None = None) -> list[Peer]:
     """The contacts a new DM can go to, matching ``query`` (part of the name or
     the start of the public key), best first: names starting with the query,
@@ -70,9 +74,7 @@ def dm_candidates(peers: list[Peer], query: str = "", self_key: str | None = Non
     Only nodes whose advert was heard are peers at all: a DM is encrypted to
     the recipient's public key, and only an advert carries it.  Repeaters take
     no messages, and this device is not a recipient."""
-    contacts = [
-        p for p in peers if not p.is_repeater and not (self_key and p.public_key == self_key)
-    ]
+    contacts = [p for p in peers if _can_dm(p) and p.public_key != self_key]
     return best_matches(contacts, query)
 
 
@@ -83,9 +85,7 @@ def sender_contact(message: Message, peers: list[Peer]) -> Peer | None:
     contact of exactly that name: None until that sender's advert was heard."""
     if message.is_outgoing:
         return None
-    return next(
-        (p for p in peers if p.display_name == message.sender_id and not p.is_repeater), None
-    )
+    return next((p for p in peers if p.display_name == message.sender_id and _can_dm(p)), None)
 
 
 class MessagesView(Gtk.Box):

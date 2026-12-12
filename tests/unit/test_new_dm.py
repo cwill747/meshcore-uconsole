@@ -59,3 +59,13 @@ def test_a_channel_message_is_answered_as_the_contact_of_that_name() -> None:
     assert sender_contact(said("Carol"), ALL) is None  # advert not heard yet
     assert sender_contact(said("Hilltop"), ALL) is None  # a repeater takes no DMs
     assert sender_contact(said("Bob", is_outgoing=True), ALL) is None
+
+
+def test_contacts_without_a_key_cannot_be_messaged():
+    from meshcore_console.core.models import Message
+    from meshcore_console.ui_gtk.views.messages import sender_contact
+
+    for key in (None, "", "abc", "z" * 64):
+        contact = Peer("qa", "QA", public_key=key)
+        assert dm_candidates([contact], "QA") == []
+        assert sender_contact(Message("m", "QA", "hi"), [contact]) is None
