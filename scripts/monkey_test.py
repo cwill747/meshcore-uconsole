@@ -711,16 +711,18 @@ class MonkeyApp(Adw.Application):
             return
         from meshcore_console.ui_gtk.widgets.node_badge import NodeBadge
 
-        badges = [b for b in _find_children(message_box, NodeBadge) if b.get_realized()]
+        badges = [b for b in _find_children(message_box, NodeBadge) if b.get_mapped()]
         if badges:
-            # Dismiss any other visible badge popovers first
-            for b in badges:
-                pop = b.get_popover()
-                if pop is not None and pop.get_visible():
-                    b.popdown()
             badge = random.choice(badges)
-            # Use activate() to go through MenuButton's internal click path
-            badge.activate()
+            click = next(
+                c
+                for c in badge.observe_controllers()
+                if isinstance(c, Gtk.GestureClick) and c.get_button() == 1
+            )
+            click.emit("released", 1, 0.0, 0.0)
+            popover = next(p for p in _find_children(badge, Gtk.Popover) if p.get_visible())
+            click.emit("released", 1, 0.0, 0.0)
+            assert not popover.get_visible()
 
     def _action_messages_close_details(self) -> None:
         if self._window is None:

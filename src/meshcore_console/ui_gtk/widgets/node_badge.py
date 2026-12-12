@@ -136,6 +136,8 @@ class NodeBadge(Gtk.Box):
             self._popover.set_child(
                 self._build_popover(self._prefix, self._display_name, self._peer)
             )
+        # GTK restores focus to the anchor when the popover closes.
+        self.grab_focus()
         self._popover.popup()
 
     def _on_right_click(
