@@ -94,6 +94,7 @@ class MockMeshcoreClient(MeshcoreService):
 
     def disconnect(self) -> None:
         self._connected = False
+        self._repeater_sessions.clear()
         self._gps_provider.stop()
 
     def get_status(self) -> DeviceStatus:
@@ -414,6 +415,8 @@ class MockMeshcoreClient(MeshcoreService):
     def login_to_repeater(
         self, peer_name: str, password: str, *, save_password: bool = False
     ) -> dict:
+        if not self._connected:
+            self.connect()
         is_admin = password != ""
         state = RepeaterLoginState(
             peer_name=peer_name,
@@ -450,6 +453,14 @@ class MockMeshcoreClient(MeshcoreService):
         self._append_event({"type": EventType.REPEATER_LOGOUT, "data": {"peer_name": peer_name}})
 
     def send_repeater_command(self, peer_name: str, command: str) -> dict:
+        if peer_name not in self._repeater_sessions:
+            return {
+                "success": False,
+                "reason": "Not logged in",
+                "response_text": None,
+                "repeater": peer_name,
+                "command": command,
+            }
         stripped = command.strip().lower()
         cmd_key = stripped.split()[0] if stripped else ""
         response_text = self._mock_setting_reply(command.strip()) or (
@@ -486,6 +497,8 @@ class MockMeshcoreClient(MeshcoreService):
         return None
 
     def get_repeater_status(self, peer_name: str) -> dict | None:
+        if peer_name not in self._repeater_sessions:
+            return None
         time.sleep(0.3)
         return {
             "bat": 4012,
@@ -508,9 +521,13 @@ class MockMeshcoreClient(MeshcoreService):
         }
 
     def get_repeater_owner_info(self, peer_name: str) -> dict | None:
+        if peer_name not in self._repeater_sessions:
+            return None
         return {"version": "v1.16.0-mock", "name": peer_name, "owner_info": "mock owner"}
 
     def get_repeater_neighbours(self, peer_name: str) -> list[dict] | None:
+        if peer_name not in self._repeater_sessions:
+            return None
         time.sleep(0.3)
         return [
             {"pubkey": "a1b2c3d4e5f6", "secs_ago": 42, "snr": 9.5},
@@ -519,6 +536,8 @@ class MockMeshcoreClient(MeshcoreService):
         ]
 
     def get_repeater_access_list(self, peer_name: str) -> list[dict] | None:
+        if peer_name not in self._repeater_sessions:
+            return None
         return [
             {"key": self.get_self_public_key()[:12], "role": "admin"},
             {"key": "a1b2c3d4e5f6", "role": "guest"},
