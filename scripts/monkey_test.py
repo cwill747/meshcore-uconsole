@@ -967,7 +967,7 @@ class MonkeyApp(Adw.Application):
         stack.set_transition_type(Gtk.StackTransitionType.NONE)
         for _ in range(3):
             page = random.choice(VIEW_PAGES)
-            stack.set_visible_child_name(page)
+            self._window._switch_to_page(page)
             for name, btn in self._window._nav_buttons.items():
                 btn.set_active(name == page)
         stack.set_transition_type(saved)

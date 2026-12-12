@@ -277,6 +277,16 @@ class MainWindow(Adw.ApplicationWindow):
             if popover is not None and popover.get_visible():
                 popover.popdown()
 
+        current = self._stack.get_visible_child()
+        if (
+            isinstance(focus, Gtk.Text)
+            and current is not None
+            and self._stack.get_visible_child_name() != page_name
+            and focus.is_ancestor(current)
+        ):
+            # Deliver focus-out while the editor is still mapped.
+            self.set_focus(None)
+
         if self._stack.get_transition_running():
             saved = self._stack.get_transition_type()
             self._stack.set_transition_type(Gtk.StackTransitionType.NONE)
