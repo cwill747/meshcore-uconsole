@@ -969,9 +969,7 @@ class MonkeyApp(Adw.Application):
             for name, btn in self._window._nav_buttons.items():
                 btn.set_active(name == page)
         stack.set_transition_type(saved)
-        # Let the view settle after rapid switching
-        while GLib.MainContext.default().pending():
-            GLib.MainContext.default().iteration(False)
+        # Return to the outer GTK loop, which schedules the next action.
 
     def _dismiss_all_popovers(self) -> None:
         """Dismiss any visible popovers in the current view."""
