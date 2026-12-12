@@ -340,10 +340,10 @@ class MessagesView(Gtk.Box):
         adj.set_value(adj.get_upper() - adj.get_page_size())
         return False  # GLib.SOURCE_REMOVE
 
-    def _scroll_to_widget(self, widget: Gtk.Widget) -> bool:
+    def _scroll_to_widget(self, widget: Gtk.Widget, _clock: Gdk.FrameClock) -> bool:
         allocation = widget.get_allocation()
         if allocation.height <= 0:
-            return True  # Retry next idle (widget not laid out yet)
+            return True  # Wait for the next mapped frame to allocate the bubble.
         adj = self._scroll.get_vadjustment()
         adj.set_value(max(0, allocation.y - 20))
         return False
@@ -508,7 +508,8 @@ class MessagesView(Gtk.Box):
         # new messages from there (also when the last channel was scrolled up)
         self._set_at_bottom(first_unread_widget is None)
         if first_unread_widget is not None:
-            GLib.idle_add(self._scroll_to_widget, first_unread_widget)
+            # The bubble owns the callback. Removing it cancels its frame work.
+            first_unread_widget.add_tick_callback(self._scroll_to_widget)
         else:
             GLib.idle_add(self._scroll_to_bottom)
 
