@@ -402,6 +402,12 @@ class MessagesView(Gtk.Box):
     def _refresh_compose_state(self) -> None:
         """Enable/disable compose area based on connection status."""
         connected = self._service.get_status().connected
+        if not connected and self._entry.get_sensitive():
+            root = self.get_root()
+            focus = root.get_focus() if root else None
+            if focus is not None and focus.is_ancestor(self._entry):
+                # An insensitive GtkText can no longer receive focus-out.
+                root.set_focus(None)
         self._entry.set_sensitive(connected)
         self._send_button.set_sensitive(connected and not self._sending)
         self._emoji_btn.set_sensitive(connected)
