@@ -5,6 +5,7 @@ import hashlib
 import concurrent.futures
 import logging
 import secrets
+import re
 import threading
 from collections import deque
 from itertools import chain, count
@@ -1471,7 +1472,8 @@ class MeshcoreClient(MeshcoreService):
         self._append_event({"type": EventType.REPEATER_LOGOUT, "data": {"peer_name": peer_name}})
 
     def send_repeater_command(self, peer_name: str, command: str) -> dict:
-        if peer_name not in self._repeater_sessions:
+        login = self.get_repeater_login_state(peer_name)
+        if login is None:
             # e.g. a disconnect ended the login while Settings sent a batch:
             # connecting again here would send the rest without one.
             return {
@@ -1487,7 +1489,21 @@ class MeshcoreClient(MeshcoreService):
             self._session.send_repeater_cli(peer_name, command),
             timeout=20.0,
         )
-        for text in result.get("stray_replies", ()):
+        stray = list(result.get("stray_replies", ()))
+        # Only repeat recognized read-only commands. A timed-out write may
+        # already have taken effect. Each send allocates a new timestamp and tag.
+        if (
+            result.get("reason") == "Command response timeout"
+            and re.fullmatch(r"ver|clock|get [a-zA-Z0-9_.-]+", command.strip())
+            and self.get_repeater_login_state(peer_name) is login
+        ):
+            logger.debug("No reply to tagged read; retrying once under the same login")
+            result = self._run_async(
+                self._session.send_repeater_cli(peer_name, command), timeout=20.0
+            )
+            stray.extend(result.get("stray_replies", ()))
+            result["stray_replies"] = stray
+        for text in stray:
             # replies to earlier commands that came in while this one waited
             self._append_event(
                 {

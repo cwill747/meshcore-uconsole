@@ -304,3 +304,20 @@ def test_status_retries_one_missed_reply(tmp_path, monkeypatch):
     client, requests = _client(tmp_path, monkeypatch, {1: [None, None]})
     assert client.get_repeater_status("Bergblick") is None
     assert requests == [(1, b""), (1, b"")]
+
+
+def test_only_read_only_cli_commands_retry_after_timeout(tmp_path, monkeypatch):
+    client, _ = _client(tmp_path, monkeypatch, {})
+    calls = []
+
+    async def send(peer_name, command):
+        calls.append(command)
+        if len(calls) == 2:
+            return {"success": True, "response_text": "> on"}
+        return {"success": False, "reason": "Command response timeout", "stray_replies": ["old"]}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    result = client.send_repeater_command("Bergblick", "get repeat")
+    assert result["response_text"] == "> on" and result["stray_replies"] == ["old"]
+    client.send_repeater_command("Bergblick", "set repeat off")
+    assert calls == ["get repeat", "get repeat", "set repeat off"]
