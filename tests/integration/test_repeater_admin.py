@@ -79,3 +79,16 @@ def test_login_emits_event() -> None:
     assert len(login_events) >= 1
     assert login_events[-1]["data"]["peer_name"] == "repeater-1"
     assert login_events[-1]["data"]["is_admin"] is True
+
+
+def test_disconnect_expires_mock_repeater_login():
+    client = MockMeshcoreClient()
+    client.login_to_repeater("QA", "fixture")
+    client.disconnect()
+    client.connect()
+    assert client.list_logged_in_repeaters() == []
+    assert not client.send_repeater_command("QA", "ver")["success"]
+    assert client.get_repeater_status("QA") is None
+    assert client.get_repeater_owner_info("QA") is None
+    assert client.get_repeater_access_list("QA") is None
+    assert client.get_repeater_neighbours("QA") is None
