@@ -697,10 +697,31 @@ class OpenHopCoreSession:
         it), and hand out later stamps only above the login's."""
         if self._node is None:
             raise RuntimeError("Session is not started.")
+        contact = self._contact_book.get_by_name(peer_name)
         while 0 < (lead := self._last_request_ts + 1 - time.time()) <= _MAX_LOGIN_CLOCK_WAIT:
             await asyncio.sleep(lead)
+        unknown_route = contact is not None and contact.out_path_len < 0
         try:
-            return await send_login(node=self._node, peer_name=peer_name, password=password)
+            result = await send_login(
+                node=self._node, peer_name=peer_name, password=password, contact=contact
+            )
+            if (
+                result.get("reason") == "Login response timeout"
+                and contact is not None
+                and self._contact_book.get_by_name(peer_name) is contact
+            ):
+                # A nearby repeater may only answer direct login requests.
+                self._log("No login reply; retrying once on a direct or known route")
+                result = await send_login(
+                    node=self._node,
+                    peer_name=peer_name,
+                    password=password,
+                    contact=contact,
+                    direct=unknown_route,
+                )
+                if unknown_route and result.get("success") and contact.out_path_len < 0:
+                    contact.out_path_len, contact.out_path = 0, []
+            return result
         finally:
             # also after a timeout: the repeater may have taken the login
             self._last_request_ts = max(self._last_request_ts, int(time.time()))

@@ -87,6 +87,28 @@ def test_request_timestamps_strictly_increase() -> None:
     assert stamps == sorted(set(stamps))
 
 
+def test_login_probes_direct_only_after_timeout(monkeypatch) -> None:
+    from meshcore_console.meshcore import session as session_mod
+
+    session = OpenHopCoreSession(runtime_config_from_settings(MeshcoreSettings()))
+    session._node = object()
+    contact = Contact(name="test-peer", public_key="aa" * 32)
+    session.contact_book.add_contact(contact)
+    attempts = []
+
+    async def send_login(**kwargs):
+        assert kwargs["contact"] is contact
+        attempts.append(kwargs.get("direct", False))
+        if len(attempts) == 1:
+            return {"success": False, "reason": "Login response timeout"}
+        return {"success": True}
+
+    monkeypatch.setattr(session_mod, "send_login", send_login)
+    assert asyncio.run(session.send_repeater_login("test-peer", "test"))["success"]
+    assert attempts == [False, True]
+    assert contact.out_path_len == 0
+
+
 def _login_on_a_fake_clock(monkeypatch, now: list[float]):
     """A session whose clock is ``now[0]``; sleeping advances it.  Returns the
     session and the stamps its logins got (openhop_core stamps a login with
