@@ -72,3 +72,18 @@ def test_serial_gps_stop_leaves_the_power_rail_alone(monkeypatch) -> None:
     gps._gpio_enabled = True
     gps.stop()
     assert calls == []
+
+
+def test_packet_builder_payloads_stay_out_of_new_and_rotated_exports(tmp_path, monkeypatch):
+    from meshcore_console.meshcore import logging_setup as logs
+
+    builder = "openhop_core.protocol.packet_builder"
+    monkeypatch.setattr(logs, "LOG_FILE", tmp_path / "app.log")
+    for suffix, body in (("", "ordinary QA text"), (".1", "xy|password synthetic")):
+        raw = f"  Message: '{body}', attempt=0"
+        assert body not in filtered(builder, raw)
+        (tmp_path / ("app.log" + suffix)).write_text(f"DEBUG [{builder}] {raw}\n")
+    assert filtered(builder, "  CRC: 0x1234") == "  CRC: 0x1234"
+    exported = logs.export_logs_to_path(tmp_path / "export").read_text()
+    assert exported.count("(text withheld)") == 2
+    assert "ordinary QA text" not in exported and "synthetic" not in exported
