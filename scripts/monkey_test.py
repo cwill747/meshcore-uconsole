@@ -71,36 +71,15 @@ _last_action_label = ""  # set by _tick for diagnostic context
 _prev_action_label = ""
 
 
-def _glib_log_handler(
-    domain: str,
-    level: GLib.LogLevelFlags,
-    message: str,
-    *_args: object,
-) -> None:
-    """Custom GLib log handler that captures warnings and errors."""
-    formatted = f"[{domain}] {message}" if domain else message
-
+def _glib_log_writer(level, fields, *_args):
+    """Count native structured diagnostics and keep normal stderr output."""
     if level & (GLib.LogLevelFlags.LEVEL_ERROR | GLib.LogLevelFlags.LEVEL_CRITICAL):
-        _glib_errors.append(
-            f"{formatted}  (after: {_last_action_label}, prev: {_prev_action_label})"
-        )
+        message = GLib.log_writer_format_fields(level, fields, False).strip()
+        _glib_errors.append(f"{message}  (after: {_last_action_label}, prev: {_prev_action_label})")
     elif level & GLib.LogLevelFlags.LEVEL_WARNING:
-        _glib_warnings.append(f"{formatted}  (after: {_last_action_label})")
-
-
-# Domains to monitor for GTK/Pango/GLib warnings
-_GLIB_LOG_DOMAINS = ["Gtk", "Gdk", "Pango", "GLib", "GLib-GObject", "GLib-GIO", "Adw", "Shumate"]
-
-
-def _install_glib_log_handlers() -> None:
-    """Install log handlers for common GLib domains."""
-    catch_flags = (
-        GLib.LogLevelFlags.LEVEL_WARNING
-        | GLib.LogLevelFlags.LEVEL_ERROR
-        | GLib.LogLevelFlags.LEVEL_CRITICAL
-    )
-    for domain in _GLIB_LOG_DOMAINS:
-        GLib.log_set_handler(domain, catch_flags, _glib_log_handler)
+        message = GLib.log_writer_format_fields(level, fields, False).strip()
+        _glib_warnings.append(f"{message}  (after: {_last_action_label})")
+    return GLib.log_writer_default(level, fields)
 
 
 # ---------------------------------------------------------------------------
@@ -1079,7 +1058,7 @@ def main() -> None:
     random.seed(seed)
 
     # Install GLib log handlers to capture GTK/Pango warnings
-    _install_glib_log_handlers()
+    GLib.log_set_writer_func(_glib_log_writer)
 
     app = MonkeyApp(seed=seed, rounds=args.rounds, interval_ms=args.interval)
     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, lambda: app.quit() or True)
