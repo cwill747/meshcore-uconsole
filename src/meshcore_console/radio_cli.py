@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import getpass
 import json
+import logging
 import os
 import sys
 from typing import Any
@@ -171,7 +172,7 @@ def _doctor() -> int:
 
 def _debug(enabled: bool, message: str) -> None:
     if enabled:
-        print(f"[debug] {message}", flush=True)
+        logging.getLogger(__name__).debug("%s", message)
 
 
 async def _run_listen(
@@ -348,11 +349,14 @@ def _export_logs(output: str | None) -> int:
 
 
 async def _async_main(args: argparse.Namespace) -> int:
-    if args.command == "import-channel":
-        return _import_channel(args.name, args.secret or read_secret())
-
     if args.command == "export-logs":
         return _export_logs(args.output)
+
+    from meshcore_console.meshcore.logging_setup import configure_logging
+
+    configure_logging("DEBUG" if getattr(args, "debug", False) else "INFO")
+    if args.command == "import-channel":
+        return _import_channel(args.name, args.secret or read_secret())
 
     _debug(args.debug, f"command={args.command} node_name={args.node_name}")
     if args.command == "doctor":
@@ -360,7 +364,7 @@ async def _async_main(args: argparse.Namespace) -> int:
         return _doctor()
 
     config = load_saved_runtime_config(node_name=args.node_name)
-    session = OpenHopCoreSession(config, logger=lambda msg: _debug(args.debug, f"session: {msg}"))
+    session = OpenHopCoreSession(config)
 
     if args.command == "listen":
         return await _run_listen(session, args.duration, args.debug, args.start_timeout)
