@@ -217,16 +217,24 @@ async def _run_send(
     try:
         _debug(debug, f"sending message to peer={peer}")
         response: Any = await session.send_text(peer_name=peer, message=message)
+        acknowledged = bool(response["success"])
         print(
             json.dumps(
-                {"status": "sent", "peer": peer, "message": message, "response": str(response)}
+                {
+                    "status": "sent" if acknowledged else "unacknowledged",
+                    "peer": peer,
+                    "message": message,
+                    "acknowledged": acknowledged,
+                    "attempts": response["attempts"],
+                    "response": response,
+                }
             )
         )
+        return 0 if acknowledged else 1
     finally:
         _debug(debug, "stopping mesh node")
         await session.stop()
         _debug(debug, "mesh node stopped")
-    return 0
 
 
 async def _run_advert(

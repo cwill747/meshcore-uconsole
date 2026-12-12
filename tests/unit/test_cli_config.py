@@ -91,3 +91,20 @@ def test_listen_duration_ends_on_a_quiet_channel() -> None:
     finally:
         watchdog.cancel()
     assert time.monotonic() - started < 3 and QuietSession.stopped
+
+
+def test_send_reports_delivery_outcome(capsys):
+    import asyncio
+    import json
+    from unittest.mock import AsyncMock
+
+    from meshcore_console.radio_cli import _run_send
+
+    session = AsyncMock()
+    for acknowledged, attempts in ((True, 1), (False, 3)):
+        session.send_text.return_value = {"success": acknowledged, "attempts": attempts}
+        code = asyncio.run(_run_send(session, "QA", "check", False, 5))
+        result = json.loads(capsys.readouterr().out)
+        assert (code == 0) is acknowledged
+        assert result["acknowledged"] is acknowledged and result["attempts"] == attempts
+        assert (result["status"] == "sent") is acknowledged
