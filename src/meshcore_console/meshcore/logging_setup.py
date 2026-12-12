@@ -11,13 +11,12 @@ from __future__ import annotations
 import logging
 import os
 import re
-import shutil
 import sys
 import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Callable
+from typing import Callable, TextIO
 
 from .paths import make_private, state_dir
 
@@ -116,17 +115,28 @@ def export_logs_to_path(dest: str | Path) -> Path:
     dest = Path(dest)
     fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as out:
-        for log_file in get_log_files_chronological():
-            with log_file.open() as f:
-                shutil.copyfileobj(f, out)
+        os.fchmod(fd, 0o600)
+        _export_logs(out)
     return dest
 
 
 def export_logs_to_stdout() -> None:
     """Print concatenated logs to stdout."""
-    for log_file in get_log_files_chronological():
-        with log_file.open() as f:
-            shutil.copyfileobj(f, sys.stdout)
+    _export_logs(sys.stdout)
+
+
+_PACKET_BUILDER = "openhop_core.protocol.packet_builder"
+
+
+def _export_logs(out: TextIO) -> None:
+    # Older rotated files may already contain the unfiltered packet-builder record.
+    for path in get_log_files_chronological():
+        with path.open() as source:
+            for line in source:
+                prefix, marker, message = line.partition(f"[{_PACKET_BUILDER}] ")
+                if marker and message.lstrip().startswith("Message:"):
+                    line = f"{prefix}{marker}Message: (text withheld)\n"
+                out.write(line)
 
 
 # ---------------------------------------------------------------------------
@@ -252,6 +262,8 @@ class PrivacyFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
+        if record.name == _PACKET_BUILDER and message.lstrip().startswith("Message:"):
+            message = "Message: (text withheld)"
         if record.name == "Dispatcher":
             for pattern, replacement in _WITHHELD:
                 message = pattern.sub(replacement, message)
