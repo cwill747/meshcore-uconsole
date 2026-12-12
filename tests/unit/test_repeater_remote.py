@@ -298,3 +298,9 @@ def test_status_owner_and_access_list_decode(tmp_path, monkeypatch) -> None:
     }
     roles = [(e["key"], e["role"]) for e in client.get_repeater_access_list("DF9ES_Home")]
     assert roles == [("46a5a5adaf41", "admin"), ("a1b2c3d4e5f6", "guest")]
+
+
+def test_status_retries_one_missed_reply(tmp_path, monkeypatch):
+    client, requests = _client(tmp_path, monkeypatch, {1: [None, None]})
+    assert client.get_repeater_status("Bergblick") is None
+    assert requests == [(1, b""), (1, b"")]
