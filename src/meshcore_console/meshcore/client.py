@@ -1534,9 +1534,25 @@ class MeshcoreClient(MeshcoreService):
         """Firmware version, node name and owner info."""
         from openhop_core.companion.constants import BinaryReqType
 
+        login = self.get_repeater_login_state(peer_name)
         data = self._repeater_request(peer_name, BinaryReqType.OWNER_INFO)
         if data is None:
-            return None
+            # Older firmware can answer the console even without OWNER_INFO.
+            if login is None or not login.is_admin:
+                return None
+            from meshcore_console.meshcore.repeater_settings import parse_get_reply
+
+            info = {"version": "", "name": peer_name, "owner_info": ""}
+            for field, command in (("version", "ver"), ("owner_info", "get owner.info")):
+                if self.get_repeater_login_state(peer_name) is not login:
+                    return None
+                reply = self.send_repeater_command(peer_name, command)
+                if reply.get("success"):
+                    text = reply.get("response_text") or ""
+                    value = text.strip() if field == "version" else parse_get_reply(text)
+                    if isinstance(value, str):
+                        info[field] = value
+            return info if info["version"] or info["owner_info"] else None
         # the reply ends in the zero padding of its last AES block
         text = data.rstrip(b"\x00").decode("utf-8", "replace")
         version, name, owner = (text.split("\n", 2) + ["", ""])[:3]

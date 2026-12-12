@@ -245,6 +245,21 @@ def test_neighbours_are_fetched_page_by_page(tmp_path, monkeypatch) -> None:
     assert neighbours[-1] == {"pubkey": "13" * 6, "secs_ago": 600, "snr": -3.0}
 
 
+def test_owner_info_uses_console_on_legacy_firmware(tmp_path, monkeypatch) -> None:
+    from openhop_core.companion.constants import BinaryReqType
+
+    client, requests = _client(tmp_path, monkeypatch, {BinaryReqType.OWNER_INFO: [None]})
+    replies = {"ver": "v1.11.0", "get owner.info": "> example"}
+    monkeypatch.setattr(
+        client,
+        "send_repeater_command",
+        lambda peer, command: {"success": True, "response_text": replies[command]},
+    )
+    result = client.get_repeater_owner_info("Bergblick")
+    assert result == {"version": "v1.11.0", "owner_info": "example", "name": "Bergblick"}
+    assert requests == [(BinaryReqType.OWNER_INFO, b"")]
+
+
 def test_status_owner_and_access_list_decode(tmp_path, monkeypatch) -> None:
     status = struct.pack(
         "<HHhhIIIIIIIIHhHHI",
