@@ -17,6 +17,8 @@ from meshcore_console.core.types import (
     SendResultDict,
 )
 
+from .contact_book import Contact
+
 TXT_TYPE_CLI_DATA = 1
 
 # CLI reply tags (send_repeater_command): two base-36 digits, counted from a
@@ -321,11 +323,17 @@ async def send_login(
     peer_name: str,
     password: str,
     timeout: float = 10.0,
+    direct: bool = False,
+    contact: Contact | None = None,
 ) -> dict:
     """Send a login request to a repeater and wait for the response."""
     from openhop_core.protocol.packet_builder import PacketBuilder
 
-    contact = _resolve_contact(node, peer_name)
+    if contact is None:
+        contact = _resolve_contact(node, peer_name)
+    if direct and contact.out_path_len < 0:
+        contact = copy.copy(contact)
+        contact.out_path_len, contact.out_path = 0, []
 
     login_handler = node.dispatcher.login_response_handler
     pubkey = bytes.fromhex(contact.public_key)

@@ -1431,7 +1431,7 @@ class MeshcoreClient(MeshcoreService):
             self.connect()
         result = self._run_async(
             self._session.send_repeater_login(peer_name, password),
-            timeout=15.0,
+            timeout=30.0,
         )
         if result.get("success"):
             state = RepeaterLoginState(
