@@ -754,7 +754,12 @@ class OpenHopCoreSession:
         if self._node is None:
             raise RuntimeError("Session is not started.")
         while True:
-            yield await asyncio.to_thread(self._event_queue.get)
+            # A cancelled coroutine cannot interrupt a worker blocked in Queue.get.
+            try:
+                event = await asyncio.to_thread(self._event_queue.get, True, 0.25)
+            except queue.Empty:
+                continue
+            yield event
 
     def drain_events(self, max_items: int = 100) -> list[MeshEventDict]:
         items: list[MeshEventDict] = []

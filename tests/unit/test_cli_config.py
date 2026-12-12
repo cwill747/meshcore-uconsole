@@ -60,8 +60,11 @@ def test_cli_send_knows_the_stored_peers() -> None:
 
 def test_listen_duration_ends_on_a_quiet_channel() -> None:
     import asyncio
+    import queue
+    import threading
     import time
 
+    from meshcore_console.meshcore.session import OpenHopCoreSession
     from meshcore_console.radio_cli import _run_listen
 
     class QuietSession:
@@ -72,13 +75,19 @@ def test_listen_duration_ends_on_a_quiet_channel() -> None:
         def status(self) -> dict:
             return {"connected": True}
 
-        async def listen_events(self):
-            await asyncio.sleep(3600)  # nothing ever arrives
-            yield {}
+        _node = object()
+        _event_queue = queue.Queue()
+        listen_events = OpenHopCoreSession.listen_events
 
         async def stop(self) -> None:
             QuietSession.stopped = True
 
     started = time.monotonic()
-    assert asyncio.run(_run_listen(QuietSession(), 1, False, 5.0)) == 0
+    # Release a stuck executor worker so a regression fails instead of hanging pytest.
+    watchdog = threading.Timer(5, QuietSession._event_queue.put, args=({},))
+    watchdog.start()
+    try:
+        assert asyncio.run(_run_listen(QuietSession(), 1, False, 5.0)) == 0
+    finally:
+        watchdog.cancel()
     assert time.monotonic() - started < 3 and QuietSession.stopped
