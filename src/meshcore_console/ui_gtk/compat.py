@@ -142,12 +142,16 @@ def activate_dialog_response(dialog, response: str) -> None:
     """Activate a dialog response programmatically across libadwaita versions,
     closing the dialog like a click on that response's button would.
 
-    ``Adw.AlertDialog.choose_response`` closes the dialog, but
-    ``Adw.MessageDialog.response`` only emits the signal: the dialog stayed open
-    and a second Enter ran the response handler again.
+    ``Adw.AlertDialog`` has no ``choose_response`` method: activating a
+    response normally closes the dialog and then emits ``response``. Setting
+    the close response to the chosen id and calling ``close()`` takes that
+    same path once. ``Adw.MessageDialog.response`` only emits the signal (the
+    dialog stayed open and a second Enter ran the response handler again), so
+    it still needs the explicit ``destroy()``.
     """
     if HAS_ALERT_DIALOG:
-        dialog.choose_response(response)
+        dialog.set_close_response(response)
+        dialog.close()
     else:
         dialog.response(response)
         dialog.destroy()  # close() would emit a second, "close" response
