@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## v1.15.0 (2026-12-18)
+
+### Feat
+
+- **ui**: context menus for nodes and packets, linking the views
+- **analyzer**: search the packets by node, text, hash or path hop
+- **analyzer**: fit twice as many packets on the screen
+- **admin**: list favourite neighbours first
+- **map**: find a node on the map, and open the map at a peer
+- **ui**: search the contact, repeater and channel lists by typing
+- **admin**: name neighbours and access entries as their adverts arrive
+- **peers**: open a contact's DM with Enter or a double-click
+- **messages**: message a channel message's sender from its details
+- **messages**: start a direct message from the Messages view
+
+### Fix
+
+- **admin**: retry timed-out tagged reads without replaying writes (#131)
+- **cli**: record headless diagnostics in the private support log (#130)
+- **mock**: expire repeater sessions and guard admin reads (#129)
+- **admin**: retry a missing status reply once per login (#128)
+- **messages**: require a contact key for new DM shortcuts (#127)
+- **gtk**: release editor focus before switching pages (#125)
+- **cli**: report unacknowledged deliveries to callers (#124)
+- **logging**: redact outgoing packet text and historical exports (#123)
+- **admin**: read legacy repeater information through the console (#122)
+- **admin**: recover cold login with a direct route probe (#121)
+- **cli**: let the listen worker exit on a quiet radio (#120)
+- **messages**: tie unread scrolling to the bubble frame clock (#118)
+- **admin**: bind repeater tab results and confirmed changes to the login
+- **admin**: pair each CLI reply with its own command
+- **admin**: stamp repeater logins on the request clock
+- **ui**: activate alert dialog responses without choose_response
+- **apt**: route release packages by Debian suite metadata
+
 ## v1.14.0 (2026-11-27)
 
 ### Feat
