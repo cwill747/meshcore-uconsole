@@ -536,12 +536,9 @@ class OpenHopCoreSession:
 
         # Best-effort radio cleanup for reconnect stability on Linux GPIO/SPI.
         #
-        # openhop_core's GPIOPinManager.cleanup_all() joins edge-detection threads
-        # (2.0s timeout) BEFORE closing pin file descriptors.  Since those
-        # threads block in gpio.poll(30.0), the join always times out.
-        # Pre-closing the fds unblocks the threads so cleanup_all()'s join
-        # succeeds immediately and the whole stop() fits within the caller's
-        # async timeout.
+        # Closing pins early can help, but Linux may leave poll() blocked
+        # until its timeout. In openhop_core 1.1.4 that can take 30 seconds,
+        # well beyond the two-second join in cleanup_all().
         if self._radio is not None:
             gpio_mgr = getattr(self._radio, "_gpio_manager", None)
             if gpio_mgr is not None:
@@ -575,7 +572,7 @@ class OpenHopCoreSession:
         self._event_subscriber = None
         self._node_task = None
 
-        # Edge threads should already be dead (fds pre-closed above).
+        # Check for workers still blocked after cleanup_all() returned.
         # Brief settle for the kernel to fully release GPIO lines.
         gc.collect()
         await self._poll_hw_threads(timeout=3.0)
