@@ -19,6 +19,7 @@ from meshcore_console.core.enums import AnalyzerFilter, EventType
 from meshcore_console.core.packets import get_handler
 from meshcore_console.core.search import text_matches
 from meshcore_console.core.services import MeshcoreService
+from meshcore_console.meshcore.packet_scope import matching_regions
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.node_actions import copy_text, node_actions
@@ -64,6 +65,29 @@ class PacketRecord:
     header_byte: int | None = None
     channel_name: str = ""
     transport_codes: list[int] | None = None
+
+
+def scope_text(packet: PacketRecord, service: MeshcoreService) -> str | None:
+    """Resolve on selection so changes to saved regions also apply to history."""
+    if not packet.transport_codes:
+        if packet.route_type == "FLOOD":
+            return "Unscoped"
+        return "Unknown" if packet.route_type.startswith("TRANSPORT_") else None
+    code = packet.transport_codes[0]
+    if code == 0:
+        return "Unscoped (wildcard)"
+    scopes = [
+        service.get_channel_region_scope(c.channel_id)
+        for c in service.list_channels()
+        if c.kind == "group"
+    ]
+    scopes.append(service.get_settings().flood_region)
+    matches = matching_regions(packet.header_byte, packet.raw_hex, code, scopes)
+    if not matches:
+        return "Unknown region"
+    if len(matches) > 1:
+        return "Multiple matches (" + ", ".join(matches) + ")"
+    return matches[0] + " (local match)"
 
 
 def type_matches(packet_type: str, active: AnalyzerFilter) -> bool:
@@ -906,7 +930,7 @@ class AnalyzerView(Gtk.Box):
 
         # Show route type and hop count
         if packet.path_len == 0:
-            route_desc = f"{packet.route_type} (direct, no hops)"
+            route_desc = f"{packet.route_type} (no hops)"
         else:
             route_desc = (
                 f"{packet.route_type} ({packet.path_len} hop{'s' if packet.path_len != 1 else ''})"
@@ -915,6 +939,15 @@ class AnalyzerView(Gtk.Box):
         route_label.add_css_class("route-hop")
         route_label.set_halign(Gtk.Align.START)
         block.set_content(route_label)
+
+        scope = scope_text(packet, self._service)
+        if scope:
+            scope_label = Gtk.Label(label=f"Scope: {scope}", xalign=0)
+            scope_label.set_max_width_chars(self._layout.detail_block_wrap_chars)
+            scope_label.set_wrap(True)
+            scope_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+            scope_label.set_selectable(True)
+            block.set_content(scope_label)
 
         # Region-scoping transport codes: codes[0] is the scope code, codes[1]
         # is reserved for the home region (issue #90).
