@@ -17,22 +17,24 @@ MenuAction = tuple[str, Callable[[], None]]
 def attach_context_menu(widget: Gtk.Widget, actions: Callable[[], list[MenuAction]]) -> None:
     """Open a menu of ``actions()`` on a right-click, a long press on a touch
     screen, or Menu / Shift+F10 while ``widget`` has the keyboard focus."""
+    # The widget owns its controllers. Capturing it in a signal handler
+    # keeps every removed row alive across list rebuilds.
     click = Gtk.GestureClick.new()
     click.set_button(Gdk.BUTTON_SECONDARY)
-    click.connect("pressed", lambda _g, _n, x, y: popup_menu(widget, actions(), x, y))
+    click.connect("pressed", lambda g, _n, x, y: popup_menu(g.get_widget(), actions(), x, y))
     widget.add_controller(click)
 
     press = Gtk.GestureLongPress.new()
     press.set_touch_only(True)
-    press.connect("pressed", lambda _g, x, y: popup_menu(widget, actions(), x, y))
+    press.connect("pressed", lambda g, x, y: popup_menu(g.get_widget(), actions(), x, y))
     widget.add_controller(press)
 
     def on_key(
-        _ctrl: Gtk.EventControllerKey, keyval: int, _code: int, state: Gdk.ModifierType
+        ctrl: Gtk.EventControllerKey, keyval: int, _code: int, state: Gdk.ModifierType
     ) -> bool:
         shift_f10 = keyval == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK
         if keyval == Gdk.KEY_Menu or shift_f10:
-            popup_menu(widget, actions())
+            popup_menu(ctrl.get_widget(), actions())
             return True
         return False
 
@@ -57,7 +59,7 @@ def popup_menu(
         text = Gtk.Label(label=label, xalign=0.0)
         button.set_child(text)
         button.add_css_class("flat")
-        button.connect("clicked", _run, popover, callback)
+        button.connect("clicked", _run, callback)
         box.append(button)
     popover.set_child(box)
     popover.set_parent(widget)
@@ -71,6 +73,6 @@ def popup_menu(
     popover.popup()
 
 
-def _run(_button: Gtk.Button, popover: Gtk.Popover, callback: Callable[[], None]) -> None:
-    popover.popdown()
+def _run(button: Gtk.Button, callback: Callable[[], None]) -> None:
+    button.get_ancestor(Gtk.Popover).popdown()
     callback()
