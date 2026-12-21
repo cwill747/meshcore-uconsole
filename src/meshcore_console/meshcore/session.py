@@ -189,23 +189,29 @@ class OpenHopCoreSession:
         TELEM_PERM_LOCATION = 0x02  # noqa: N806
 
         def _handle_telemetry(client: Any, _timestamp: int, req_data: bytes) -> bytes | None:
+            # Companion firmware requires base permission for every reply.
+            # The request mask can only remove fields from our local policy.
+            mask = req_data[0] if req_data else 0
+            if not client or not client.public_key or mask & TELEM_PERM_BASE:
+                return None
             if self._telemetry_data_fn is None:
                 return None
             data = self._telemetry_data_fn()
             if not data.get("allow"):
-                self._log("telemetry request denied (allow_telemetry=False)")
                 return None
-            if data.get("favorites_only") and self._is_favorite_fn is not None:
-                if not client or not self._is_favorite_fn(client.public_key):
-                    sender = client.name if client else "unknown"
-                    self._log(f"telemetry request denied (not a favorite: {sender})")
+            location = data.get("location_access")
+            favorite = False
+            if data.get("favorites_only") or location == "favorites":
+                if self._is_favorite_fn is not None:
+                    favorite = self._is_favorite_fn(client.public_key)
+                if data.get("favorites_only") and not favorite:
                     return None
-            mask = req_data[0] if req_data else 0x00
-            include_base = not (mask & TELEM_PERM_BASE)
-            include_location = not (mask & TELEM_PERM_LOCATION)
+            include_location = not (mask & TELEM_PERM_LOCATION) and (
+                location == "all" or (location == "favorites" and favorite)
+            )
             lat = data.get("lat") if include_location else None
             lon = data.get("lon") if include_location else None
-            voltage = data.get("voltage") if include_base else None
+            voltage = data.get("voltage")
             payload = encode_telemetry(
                 channel=1,
                 lat=lat,

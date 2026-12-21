@@ -197,6 +197,18 @@ command line. Notable radio bring-up flags:
   kernel for edge interrupts. Try this if the radio connects but receives
   nothing, which happens on kernels that reject the edge request.
 
+### Telemetry privacy
+
+Under **Settings → Public Info**, choose who can request **Telemetry replies**
+(Off, Favorites only, or All contacts). Replies include battery voltage when
+available. **Position in replies** separately controls who can also receive
+live GPS or the fixed coordinates above. It defaults to Off on new installs.
+Upgrades preserve your previous audience. Turning replies off prevents all
+telemetry responses. Changes apply on save.
+
+**Position in adverts** controls broadcasts independently. Your own map
+can still use GPS with both sharing options off.
+
 ### Operating offline
 
 Bootstrap the Pi while connected. Subsequent launches with

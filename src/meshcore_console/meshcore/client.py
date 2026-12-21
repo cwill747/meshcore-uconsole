@@ -1405,11 +1405,7 @@ class MeshcoreClient(MeshcoreService):
         self._settings_store.save_value(MAP_VIEW_KEY, encode_view(lat, lon, zoom))
 
     def get_device_location(self) -> tuple[float, float] | None:
-        """Where this device is, for this app's own display (the map).
-
-        Not gated by share_position: that setting decides what goes on air,
-        and send_advert() and the telemetry reply check it themselves.  The
-        map used to lose the fixed position whenever sharing was off."""
+        """The map may use position regardless of advert or telemetry permissions."""
         return self._resolve_position()
 
     def _on_radio_error(self, message: str) -> None:
@@ -1695,15 +1691,16 @@ class MeshcoreClient(MeshcoreService):
             self._repeater_password_store.delete_password(key)
 
     def _get_local_telemetry(self) -> dict:
-        """Provide local telemetry data for inbound requests.
-
-        The position goes out only when the user shares it (the same switch
-        adverts use); otherwise any node could ask where this device is.
-        """
-        pos = self._resolve_position() if self._settings.share_position else None
+        """Apply the live sensor permissions before sampling any location."""
+        settings = self._settings
+        if not settings.allow_telemetry:
+            return {"allow": False}
+        location = settings.telemetry_location
+        pos = self._resolve_position() if location in ("favorites", "all") else None
         return {
-            "allow": self._settings.allow_telemetry,
-            "favorites_only": self._settings.telemetry_favorites_only,
+            "allow": True,
+            "favorites_only": settings.telemetry_favorites_only,
+            "location_access": location,
             "lat": pos[0] if pos else None,
             "lon": pos[1] if pos else None,
             "voltage": self._read_battery_voltage(),

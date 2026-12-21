@@ -15,6 +15,7 @@ class MeshcoreSettings:
     share_position: bool = False  # Share GPS position in adverts
     allow_telemetry: bool = True  # Allow telemetry requests from other nodes
     telemetry_favorites_only: bool = False
+    telemetry_location: str = "off"  # off, favorites or all eligible recipients
     autoconnect: bool = False  # Automatically connect to radio on app startup
     # Permit explicit Protomaps area downloads and refreshes.
     online_map_tiles: bool = True
