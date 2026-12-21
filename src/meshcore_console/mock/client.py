@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Callable
 from uuid import uuid4
 
+from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.enums import EventType, PayloadType
 from meshcore_console.core.models import (
     DM_PREFIX,
@@ -240,7 +241,13 @@ class MockMeshcoreClient(MeshcoreService):
         )
         return message
 
-    def send_advert(self, name: str | None = None, *, route_type: str = "flood") -> dict:
+    def send_advert(
+        self,
+        name: str | None = None,
+        *,
+        route_type: str = "flood",
+        options: AdvertOptions | None = None,
+    ) -> dict:
         self._append_event(
             {
                 "type": "advert_sent",

@@ -61,7 +61,7 @@ def test_own_map_shows_the_fixed_position_even_when_not_shared(tmp_path, monkeyp
     assert client._get_local_telemetry()["lat"] is None
     sent: dict = {}
 
-    async def send_advert(name=None, lat=0.0, lon=0.0, route_type="flood"):
+    async def send_advert(name=None, lat=0.0, lon=0.0, route_type="flood", options=None):
         sent.update(lat=lat, lon=lon)
         return {"success": True}
 
@@ -69,3 +69,23 @@ def test_own_map_shows_the_fixed_position_even_when_not_shared(tmp_path, monkeyp
     client._connected = True
     client.send_advert()
     assert sent == {"lat": 0.0, "lon": 0.0}
+
+
+def test_scheduled_advert_requires_both_location_permissions(tmp_path, monkeypatch) -> None:
+    from meshcore_console.meshcore.adverts import AdvertOptions
+
+    client = _client(tmp_path, monkeypatch, share_position=True)
+    client._connected = True
+    positions = []
+
+    async def send_advert(**kwargs):
+        positions.append((kwargs["lat"], kwargs["lon"]))
+        return {"success": True}
+
+    monkeypatch.setattr(client._session, "send_advert", send_advert)
+    client.send_advert(options=AdvertOptions(3, None))
+    options = AdvertOptions(3, None, include_position=True)
+    client.send_advert(options=options)
+    client._settings.share_position = False
+    client.send_advert(options=options)
+    assert positions == [(0, 0), (52.516389, 13.377778), (0, 0)]

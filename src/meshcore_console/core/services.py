@@ -13,6 +13,7 @@ from meshcore_console.core.models import (
 from meshcore_console.core.types import MeshEventDict, SendResultDict
 
 if TYPE_CHECKING:
+    from meshcore_console.meshcore.adverts import AdvertOptions
     from meshcore_console.meshcore.settings import MeshcoreSettings
 
 
@@ -75,7 +76,11 @@ class MeshcoreService(Protocol):
         ...
 
     def send_advert(
-        self, name: str | None = None, *, route_type: str = "flood"
+        self,
+        name: str | None = None,
+        *,
+        route_type: str = "flood",
+        options: AdvertOptions | None = None,
     ) -> SendResultDict: ...
 
     def discover_nodes(self) -> list[dict]:

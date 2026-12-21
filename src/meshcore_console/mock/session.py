@@ -8,6 +8,7 @@ import random
 from datetime import UTC, datetime
 from typing import AsyncIterator, Callable
 
+from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.types import MeshEventDict, SendResultDict, SessionStatusDict
 from meshcore_console.meshcore.config import RuntimeRadioConfig
 
@@ -101,6 +102,7 @@ class MockOpenHopCoreSession:
         lat: float = 0.0,
         lon: float = 0.0,
         route_type: str = "flood",
+        options: AdvertOptions | None = None,
     ) -> SendResultDict:
         advert_name = name or self.config.node_name
         payload = {

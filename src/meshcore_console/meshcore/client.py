@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Callable
 from uuid import uuid4
 
+from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.map_view import decode_view, encode_view, valid_coordinates
 from meshcore_console.core.enums import EventType, PayloadType
 from meshcore_console.core.models import (
@@ -637,16 +638,26 @@ class MeshcoreClient(MeshcoreService):
         )
         return message
 
-    def send_advert(self, name: str | None = None, *, route_type: str = "flood") -> SendResultDict:
+    def send_advert(
+        self,
+        name: str | None = None,
+        *,
+        route_type: str = "flood",
+        options: AdvertOptions | None = None,
+    ) -> SendResultDict:
         if not self._connected:
+            if options is not None:
+                raise RuntimeError("Radio disconnected")
             self.connect()
         lat, lon = 0.0, 0.0
-        if self._settings.share_position:
+        if self._settings.share_position and (options is None or options.include_position):
             pos = self._resolve_position()
             if pos:
                 lat, lon = pos
         result = self._run_async(
-            self._session.send_advert(name=name, lat=lat, lon=lon, route_type=route_type)
+            self._session.send_advert(
+                name=name, lat=lat, lon=lon, route_type=route_type, options=options
+            )
         )
         self._append_event(
             {

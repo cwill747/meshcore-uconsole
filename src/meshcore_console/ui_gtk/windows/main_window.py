@@ -28,6 +28,7 @@ from meshcore_console.ui_gtk.compat import (
     present_dialog,
 )
 from meshcore_console.ui_gtk.state import UiEventStore
+from meshcore_console.ui_gtk.widgets.advert_panel import AdvertPanel
 from meshcore_console.ui_gtk.widgets import ConflictScreen, LoadingScreen, StatusPill
 
 # How long the header badge shows "Radio Error" before reverting to connection state.
@@ -201,12 +202,10 @@ class MainWindow(Adw.ApplicationWindow):
         advert_box.set_margin_bottom(8)
         advert_box.set_margin_start(8)
         advert_box.set_margin_end(8)
-        flood_btn = Gtk.Button.new_with_label("Flood Advert")
-        flood_btn.connect("clicked", self._on_advert_flood, advert_popover)
-        advert_box.append(flood_btn)
-        direct_btn = Gtk.Button.new_with_label("Direct Advert")
-        direct_btn.connect("clicked", self._on_advert_direct, advert_popover)
-        advert_box.append(direct_btn)
+        self._adverts = AdvertPanel(
+            self._service, lambda text: self._toast_overlay.add_toast(new_toast(text))
+        )
+        advert_box.append(self._adverts)
         discover_btn = Gtk.Button.new_with_label("Discover Nearby")
         discover_btn.set_tooltip_text("Ask repeaters in direct range to answer")
         discover_btn.connect("clicked", self._on_discover, advert_popover)
@@ -227,6 +226,7 @@ class MainWindow(Adw.ApplicationWindow):
             return True  # Already shutting down, suppress duplicate close
 
         self._shutting_down = True
+        self._adverts.stop()
         logger.info("Shutdown requested, showing shutdown screen")
 
         # the map saves its view a few seconds after it stops moving; catch a
@@ -342,16 +342,6 @@ class MainWindow(Adw.ApplicationWindow):
         self._switch_to_page("settings")
         self._focus_current_view()
 
-    def _on_advert_flood(self, _button: Gtk.Button, popover: Gtk.Popover) -> None:
-        logger.debug("UI: flood advert button clicked")
-        popover.popdown()
-        self._send_advert(route_type="flood")
-
-    def _on_advert_direct(self, _button: Gtk.Button, popover: Gtk.Popover) -> None:
-        logger.debug("UI: direct advert button clicked")
-        popover.popdown()
-        self._send_advert(route_type="direct")
-
     def _on_discover(self, _button: Gtk.Button, popover: Gtk.Popover) -> None:
         logger.debug("UI: discover button clicked")
         popover.popdown()
@@ -378,28 +368,6 @@ class MainWindow(Adw.ApplicationWindow):
             GLib.idle_add(on_done)
 
         threading.Thread(target=do_discover, daemon=True).start()
-
-    def _send_advert(self, route_type: str) -> None:
-        def do_send() -> None:
-            error: str | None = None
-            try:
-                self._service.send_advert(route_type=route_type)
-            except Exception as exc:  # noqa: BLE001
-                error = str(exc) or type(exc).__name__
-
-            def on_done() -> bool:
-                if error:
-                    logger.error("Advert failed: %s", error)
-                    logger.debug("UI: toast 'Advert failed: %s'", error)
-                    self._toast_overlay.add_toast(new_toast(f"Advert failed: {error}"))
-                else:
-                    logger.debug("UI: toast 'Sent %s advert'", route_type)
-                    self._toast_overlay.add_toast(new_toast(f"Sent {route_type} advert"))
-                return False
-
-            GLib.idle_add(on_done)
-
-        threading.Thread(target=do_send, daemon=True).start()
 
     # ------------------------------------------------------------------
     # Style / geometry
@@ -559,6 +527,9 @@ class MainWindow(Adw.ApplicationWindow):
         # Use button label to determine action (avoids state sync issues)
         current_label = self._connect_button.get_label()
         is_disconnect = current_label == "Disconnect"
+        if is_disconnect:
+            self._adverts.stop()
+            self._advert_btn.set_sensitive(False)
         logger.debug(
             "UI: connect toggle clicked, action=%s", "disconnect" if is_disconnect else "connect"
         )
@@ -771,6 +742,8 @@ class MainWindow(Adw.ApplicationWindow):
         )
         self._connect_button.set_label("Disconnect" if status.connected else "Connect")
         self._advert_btn.set_sensitive(status.connected)
+        if not status.connected:
+            self._adverts.stop()
         self._subtitle.set_text(self._subtitle_text(status.node_id))
         # Refresh the settings public key (only available after connect)
         settings_widget = self._stack.get_child_by_name("settings")
