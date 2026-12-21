@@ -170,6 +170,15 @@ and rechecks position sharing on every send. **Stop schedule**, disconnecting
 or quitting cancels future sends. Missed slots are skipped. The panel shows
 the last successful transmission and airtime when available.
 
+### Inspect a message
+
+Click a message bubble to open **Packet Details** on the right. Click another
+bubble to switch packets, or press Escape to close the panel. The drawer shares
+the Analyzer’s routing, region matches, signal measurements and hex view.
+New messages retain their frame after the packet history rolls over. Sent DMs
+show the last confirmed transmission attempt. Older messages with no unique
+packet match show only the saved message details.
+
 ### Hardware Troubleshooting
 
 If `doctor` fails on SPI/GPIO, confirm these before retrying:

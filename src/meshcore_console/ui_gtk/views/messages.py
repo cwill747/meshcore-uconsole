@@ -22,6 +22,7 @@ from meshcore_console.ui_gtk.compat import (
 from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.state import UiEventStore
+from meshcore_console.ui_gtk.views.analyzer import AnalyzerView, PacketDetails, PacketRecord
 from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.widgets import (
     DaySeparator,
@@ -88,6 +89,24 @@ def sender_contact(message: Message, peers: list[Peer]) -> Peer | None:
     return next((p for p in peers if p.display_name == message.sender_id and _can_dm(p)), None)
 
 
+def message_packet(message: Message) -> PacketRecord | None:
+    """Use the saved frame for routing and the decoded message for its content."""
+    if not message.packet_data:
+        return None
+    return AnalyzerView.packet_record(
+        {
+            "type": "packet",
+            "received_at": message.created_at.isoformat(),
+            "data": {
+                **message.packet_data,
+                "sender_name": message.sender_id,
+                "payload_text": message.body,
+                "outgoing": message.is_outgoing,
+            },
+        }
+    )
+
+
 class MessagesView(Gtk.Box):
     def __init__(self, service: MeshcoreService, event_store: UiEventStore, layout: Layout) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -98,7 +117,7 @@ class MessagesView(Gtk.Box):
         self._last_channel_count = 0
         self._sending = False
         self._last_message_date: str | None = None
-        self._selected_message: Message | None = None
+        self._selected_bubble: Gtk.Button | None = None
 
         # Main content area (channels + chat)
         split = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -235,30 +254,16 @@ class MessagesView(Gtk.Box):
         msg_key_ctrl.connect("key-pressed", self._on_message_key)
         self._scroll.add_controller(msg_key_ctrl)
 
-        # Message details revealer
-        self._details_revealer = Gtk.Revealer.new()
-        self._details_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_UP)
-        self._details_revealer.set_reveal_child(False)
-        self._chat_panel.append(self._details_revealer)
-
-        self._details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self._details_box.add_css_class("message-details")
-        self._details_box.set_margin_start(12)
-        self._details_box.set_margin_end(12)
-        self._details_box.set_margin_top(8)
-        self._details_box.set_margin_bottom(8)
-        # The details of a relayed message are some 350 px tall: unbounded,
-        # they made the window taller than a 576 px screen, with their Close
-        # button and the message entry below its edge.  At most this tall,
-        # they scroll; the messages keep the rest.
-        details_scroll = Gtk.ScrolledWindow.new()
-        details_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        details_scroll.set_propagate_natural_height(True)
-        details_scroll.set_max_content_height(220)
-        details_scroll.set_child(self._details_box)
-        self._details_revealer.set_child(details_scroll)
-
         split.append(self._chat_panel)
+        self._details_revealer = Gtk.Revealer()
+        self._details_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_LEFT)
+        self._details_revealer.set_transition_duration(200)
+        self._details = PacketDetails(service, layout, self._on_close_details)
+        self._details.set_hexpand(False)
+        self._details.set_size_request(max(288, layout.content_width // 4), -1)
+        self._details_box = self._details.content
+        self._details_revealer.set_child(self._details)
+        split.append(self._details_revealer)
 
         # Compose area - inside chat panel at bottom
         compose = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -474,8 +479,7 @@ class MessagesView(Gtk.Box):
         clear_children(self._message_box)
 
         # Hide details when reloading
-        self._details_revealer.set_reveal_child(False)
-        self._selected_message = None
+        self.close_active_detail()
 
         # Capture unread count before it gets reset
         channels = self._service.list_channels()
@@ -519,33 +523,72 @@ class MessagesView(Gtk.Box):
         else:
             GLib.idle_add(self._scroll_to_bottom)
 
-    def _on_message_clicked(self, _button: Gtk.Button, message: Message) -> None:
+    def _on_message_clicked(self, button: Gtk.Button, message: Message) -> None:
         """Show message details when clicked."""
         logger.debug("UI: message clicked id=%s", message.message_id)
-        # Toggle if same message clicked again
-        if self._selected_message and self._selected_message.message_id == message.message_id:
-            self._details_revealer.set_reveal_child(False)
-            self._selected_message = None
+        if self._selected_bubble is button:
+            self.close_active_detail()
             return
-
-        self._selected_message = message
+        if self._selected_bubble:
+            self._selected_bubble.remove_css_class("inspected")
+        self._selected_bubble = button
+        button.add_css_class("inspected")
         self._show_message_details(message)
         self._details_revealer.set_reveal_child(True)
 
     def _show_message_details(self, message: Message) -> None:
         """Populate the details panel for a message."""
-        clear_children(self._details_box)
+        packet = message_packet(message)
+        if packet is not None:
+            self._details.render(packet)
+        else:
+            self._details.reset()
+            self._show_saved_details(message)
 
-        # Separator
-        sep = Gtk.Separator.new(Gtk.Orientation.HORIZONTAL)
-        self._details_box.append(sep)
+        actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        actions.set_margin_top(8)
+        # Answer someone from a channel (or a room) directly.  Not in their
+        # own DM thread, nor for a sender the radio couldn't name.
+        sender = message.sender_id
+        if not message.is_outgoing and sender not in ("", "Unknown", self._dm_peer_name()):
+            peers = self._service.list_peers()
+            contact = sender_contact(message, peers)
+            if contact is not None:
+                dm_btn = Gtk.Button.new_with_label(f"Message {contact.display_name}")
+                dm_btn.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+                dm_btn.get_child().set_max_width_chars(22)
+                dm_btn.connect("clicked", self._on_message_sender_clicked, contact.display_name)
+                actions.append(dm_btn)
+            elif not any(p.display_name == sender for p in peers):  # not a repeater either
+                hint = Gtk.Label(label=f"{sender} can't be messaged until their advert is heard")
+                hint.add_css_class("panel-muted")
+                hint.set_wrap(True)
+                hint.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                hint.set_max_width_chars(24)
+                hint.set_xalign(0)
+                actions.append(hint)
 
+        if actions.get_first_child():
+            self._details_box.append(actions)
+
+    def _show_saved_details(self, message: Message) -> None:
+        """Older messages can outlive their packets."""
+        note = Gtk.Label(
+            label="Packet unavailable · saved message details",
+            xalign=0,
+            wrap=True,
+            max_width_chars=24,
+        )
+        note.add_css_class("panel-muted")
+        self._details_box.append(note)
         # Header with sender and time
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         sender = Gtk.Label(label=message.sender_id)
         sender.add_css_class("message-detail-sender")
         sender.set_halign(Gtk.Align.START)
         sender.set_hexpand(True)
+        sender.set_ellipsize(Pango.EllipsizeMode.END)
+        sender.set_max_width_chars(14)
         header.append(sender)
 
         time_label = Gtk.Label(label=to_local(message.created_at).strftime("%I:%M %p"))
@@ -562,9 +605,8 @@ class MessagesView(Gtk.Box):
         preview.add_css_class("panel-muted")
         preview.set_halign(Gtk.Align.START)
         preview.set_wrap(True)
-        preview.set_max_width_chars(40)
-        preview.set_ellipsize(Pango.EllipsizeMode.END)
-        preview.set_lines(2)
+        preview.set_max_width_chars(24)
+        preview.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         preview.connect("activate-link", self._on_mention_clicked)
         self._details_box.append(preview)
 
@@ -602,7 +644,7 @@ class MessagesView(Gtk.Box):
             path.set_margin_top(4)
             self._details_box.append(path)
         elif message.path_len == 0:
-            self._details_box.append(DetailRow("Hops:", "Direct"))
+            self._details_box.append(DetailRow("Hops:", "No recorded hops"))
         else:
             hops_text = f"{message.path_len} hop{'s' if message.path_len != 1 else ''}"
             self._details_box.append(DetailRow("Hops:", hops_text))
@@ -620,33 +662,6 @@ class MessagesView(Gtk.Box):
         # RSSI (only for incoming)
         if not message.is_outgoing and message.rssi is not None:
             self._details_box.append(DetailRow("RSSI:", f"{message.rssi} dBm"))
-
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        actions.set_margin_top(8)
-        # Answer someone from a channel (or a room) directly.  Not in their
-        # own DM thread, nor for a sender the radio couldn't name.
-        sender = message.sender_id
-        if not message.is_outgoing and sender not in ("", "Unknown", self._dm_peer_name()):
-            peers = self._service.list_peers()
-            contact = sender_contact(message, peers)
-            if contact is not None:
-                dm_btn = Gtk.Button.new_with_label(f"Message {contact.display_name}")
-                dm_btn.connect("clicked", self._on_message_sender_clicked, contact.display_name)
-                actions.append(dm_btn)
-            elif not any(p.display_name == sender for p in peers):  # not a repeater either
-                hint = Gtk.Label(label=f"{sender} can't be messaged until their advert is heard")
-                hint.add_css_class("panel-muted")
-                hint.set_wrap(True)
-                hint.set_xalign(0)
-                actions.append(hint)
-
-        close_btn = Gtk.Button.new_with_label("Close")
-        close_btn.set_halign(Gtk.Align.END)
-        close_btn.set_valign(Gtk.Align.CENTER)
-        close_btn.set_hexpand(True)
-        close_btn.connect("clicked", self._on_close_details)
-        actions.append(close_btn)
-        self._details_box.append(actions)
 
     def _dm_peer_name(self) -> str | None:
         """The peer of the open thread if it is a DM (or room) thread."""
@@ -673,7 +688,9 @@ class MessagesView(Gtk.Box):
         """Close the details panel if open. Returns True if something was closed."""
         if self._details_revealer.get_reveal_child():
             self._details_revealer.set_reveal_child(False)
-            self._selected_message = None
+            if self._selected_bubble:
+                self._selected_bubble.remove_css_class("inspected")
+                self._selected_bubble = None
             return True
         return False
 
@@ -711,8 +728,7 @@ class MessagesView(Gtk.Box):
 
     def _on_close_details(self, _button: Gtk.Button) -> None:
         logger.debug("UI: close message details")
-        self._details_revealer.set_reveal_child(False)
-        self._selected_message = None
+        self.close_active_detail()
 
     def _on_message_key(
         self,

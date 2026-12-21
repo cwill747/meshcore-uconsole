@@ -19,9 +19,7 @@ def record(route="flood", scope="#local"):
     if scope:
         apply_region_scope(packet, scope)
     event = json.loads(json.dumps({"type": "packet", "data": packet_to_dict(packet)}))
-    view = Mock(spec=AnalyzerView)
-    view._parse_event_timestamp.return_value = ("12:00", "2026-12-21")
-    return AnalyzerView._event_to_record(view, event)
+    return AnalyzerView.packet_record(event)
 
 
 @pytest.fixture

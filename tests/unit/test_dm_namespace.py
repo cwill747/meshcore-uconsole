@@ -170,6 +170,9 @@ def test_messages_pair_with_their_own_packet(tmp_path, monkeypatch) -> None:
     }
     client._enrich_sender_names([echo, real, decoded])
 
+    client._process_event_for_peers(decoded)
+    saved = client._message_store.get_all()[-1]
+    assert saved.packet_data["packet_hash"] == "BBBBBBBBBBBBBBBB"
     assert decoded["data"]["snr"] == 7.0  # not the echo's -12
     assert real["data"]["payload_text"] == "hi" and "payload_text" not in echo["data"]
     assert list(client._unenriched_grp) == [echo["data"]]

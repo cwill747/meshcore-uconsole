@@ -88,6 +88,7 @@ def _take_matching_packet(queue: deque[dict], handler_data: dict) -> dict | None
 
 
 def _propagate_routing_fields(packet_data: dict, handler_data: dict) -> None:
+    handler_data["packet_data"] = dict(packet_data)
     for key in _ROUTING_FIELDS:
         val = packet_data.get(key)
         if val is not None and handler_data.get(key) is None:
@@ -625,6 +626,7 @@ class MeshcoreClient(MeshcoreService):
             created_at=datetime.now(UTC),
             is_outgoing=True,
             delivered=delivered,
+            packet_data=result.get("packet_data") if isinstance(result, dict) else None,
         )
         self._remember_message(message)
         self._append_event(
@@ -929,9 +931,9 @@ class MeshcoreClient(MeshcoreService):
                 # one enriched copy.
                 if event_type == EventType.PACKET:
                     payload_type = data.get("payload_type_name", "")
-                    if payload_type == PayloadType.GRP_TXT and not data.get("channel_name"):
+                    if payload_type == PayloadType.GRP_TXT:
                         self._unenriched_grp.append(data)
-                    elif payload_type == PayloadType.TXT_MSG and not data.get("sender_name"):
+                    elif payload_type == PayloadType.TXT_MSG:
                         self._unenriched_txt.append(data)
 
             elif event_type == EventType.MESH_CHANNEL_MESSAGE_NEW:
@@ -1313,6 +1315,7 @@ class MeshcoreClient(MeshcoreService):
             channel_id=channel_name,
             created_at=datetime.now(UTC),
             is_outgoing=False,
+            packet_data=data.get("packet_data"),
             path_len=path_len,
             path_hops=list(path_hops) if path_hops else [],
             snr=float(snr) if snr is not None else None,

@@ -81,6 +81,7 @@ EXPECTED_COLUMNS = {
         "snr",
         "rssi",
         "path_hops",
+        "packet_data",
     ],
     "packets": ["id", "received_at", "data"],
 }

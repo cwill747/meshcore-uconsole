@@ -227,7 +227,7 @@ async def _run_send(
                     "message": message,
                     "acknowledged": acknowledged,
                     "attempts": response["attempts"],
-                    "response": response,
+                    "response": {k: v for k, v in response.items() if k != "packet_data"},
                 }
             )
         )
