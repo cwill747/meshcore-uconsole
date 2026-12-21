@@ -23,6 +23,7 @@ from meshcore_console.meshcore.settings import (
     apply_preset,
 )
 from meshcore_console.ui_gtk.compat import choose_save_path
+from meshcore_console.ui_gtk.views.radio_tuning import RadioTuningPanel
 from meshcore_console.ui_gtk.widgets.qr_dialog import QrCodeDialog
 
 logger = logging.getLogger(__name__)
@@ -317,6 +318,8 @@ class SettingsView(Gtk.Box):
         grid.attach(region_entry, 1, 8, 2, 1)
 
         panel.append(grid)
+        self._tuning = RadioTuningPanel()
+        panel.append(self._tuning)
         return panel
 
     def _build_hardware_panel(self) -> Gtk.Box:
@@ -692,6 +695,7 @@ class SettingsView(Gtk.Box):
 
         self._path_hash_combo.set_active_id(str(settings.path_hash_mode))
         self._set_entry("flood_region", settings.flood_region)
+        self._tuning.load(settings)
 
         # Hardware
         self._hw_preset.set_active_id(settings.hardware_preset)
@@ -744,6 +748,7 @@ class SettingsView(Gtk.Box):
         if bw is not None:
             out.bandwidth = int(bw * 1_000)
 
+        self._tuning.collect(out, allow_partial=allow_partial)
         path_hash_id = self._path_hash_combo.get_active_id()
         out.path_hash_mode = int(path_hash_id) if path_hash_id else 0
 

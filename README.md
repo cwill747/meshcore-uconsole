@@ -133,6 +133,28 @@ MESHCORE_MOCK=1 ./scripts/run-gtk-pi.sh
 | `meshcore-console listen` | Listen for mesh packets and print decoded events to stdout |
 | `meshcore-console send` | Send a direct message to a named peer |
 
+### Advanced radio tuning
+
+Open **Settings → Radio Settings → Advanced radio tuning**. Save and restart
+the app to apply changes. The CLI reads these settings on its next run.
+
+- **Boost RX gain** starts on, matching the SX1262 driver. Turn it off for
+  power-saving gain. Channel activity detection (CAD) uses two symbols and
+  automatic thresholds by default. Custom peak and minimum values override
+  the spreading-factor defaults.
+- **Multiple ACKs** adds a redundant acknowledgment for routed direct texts.
+  **RX delay base** adjusts the quality-dependent delay for received floods.
+  Zero keeps processing immediate.
+- **Client repeat** forwards other nodes' packets. It starts off and only
+  works on the companion defaults of 433, 869.495 and 918 MHz. A frequency
+  override outside these choices disables forwarding. While repeating, an
+  airtime factor of 1 gives a 50% transmit budget, 9 gives 10% and 99 gives
+  1%. Check local operating limits before enabling forwarding.
+
+The SX1262 wrapper always checks channel activity before transmission.
+openhop-core 1.1.3 has no independent interference threshold, periodic AGC
+reset or adjustable flood/direct retransmit delay factors.
+
 ### Hardware Troubleshooting
 
 If `doctor` fails on SPI/GPIO, confirm these before retrying:

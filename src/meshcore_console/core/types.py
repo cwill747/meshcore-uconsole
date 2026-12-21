@@ -104,6 +104,12 @@ SessionStatusDict = dict[str, Any]
 class SX1262RadioProtocol(Protocol):
     """Protocol for openhop_core SX1262Radio."""
 
+    lora: Any
+
+    def set_custom_cad_symbol_num(self, cad_symbol_num: int) -> None: ...
+
+    def set_custom_cad_thresholds(self, peak: int, min_val: int) -> None: ...
+
     def begin(self) -> bool:
         """Initialize the radio hardware. Returns True on success."""
         ...
@@ -124,6 +130,14 @@ class LocalIdentityProtocol(Protocol):
 
 class DispatcherProtocol(Protocol):
     """Protocol for openhop_core dispatcher."""
+
+    text_message_handler: Any
+    rx_delay_base: float
+    airtime_budget_factor: float
+
+    def set_multi_acks(self, value: int) -> None: ...
+
+    def set_client_repeat_enabled(self, enabled: bool) -> None: ...
 
     protocol_response_handler: Any
     default_flood_transport_key: bytes | None  # Default region scope key for flood packets
