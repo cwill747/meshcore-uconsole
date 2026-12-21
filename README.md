@@ -125,14 +125,6 @@ Use mock mode on Pi if desired:
 MESHCORE_MOCK=1 ./scripts/run-gtk-pi.sh
 ```
 
-### CLI Commands
-
-| Command | Description |
-|---------|-------------|
-| `meshcore-console doctor` | Validate SPI/GPIO configuration and radio hardware connectivity |
-| `meshcore-console listen` | Listen for mesh packets and print decoded events to stdout |
-| `meshcore-console send` | Send a direct message to a named peer |
-
 ### Advanced radio tuning
 
 Open **Settings → Radio Settings → Advanced radio tuning**. Save and restart
@@ -154,6 +146,14 @@ the app to apply changes. The CLI reads these settings on its next run.
 The SX1262 wrapper always checks channel activity before transmission.
 openhop-core 1.1.3 has no independent interference threshold, periodic AGC
 reset or adjustable flood/direct retransmit delay factors.
+
+### CLI Commands
+
+| Command | Description |
+|---------|-------------|
+| `meshcore-console doctor` | Validate SPI/GPIO configuration and radio hardware connectivity |
+| `meshcore-console listen` | Listen for mesh packets and print decoded events to stdout |
+| `meshcore-console send` | Send a direct message to a named peer |
 
 ### Hardware Troubleshooting
 

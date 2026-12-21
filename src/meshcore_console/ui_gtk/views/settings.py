@@ -23,7 +23,6 @@ from meshcore_console.meshcore.settings import (
     apply_preset,
 )
 from meshcore_console.ui_gtk.compat import choose_save_path
-from meshcore_console.ui_gtk.views.radio_tuning import RadioTuningPanel
 from meshcore_console.ui_gtk.widgets.qr_dialog import QrCodeDialog
 
 logger = logging.getLogger(__name__)
@@ -238,6 +237,8 @@ class SettingsView(Gtk.Box):
         return panel
 
     def _build_radio_panel(self) -> Gtk.Box:
+        from meshcore_console.ui_gtk.views.radio_tuning import RadioTuningPanel
+
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         panel.add_css_class("panel-card")
 

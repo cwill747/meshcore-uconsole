@@ -34,8 +34,6 @@ class MeshcoreSettings:
     tx_power: int = 22
     # MeshCore >= 1.16 sends 32 preamble symbols at SF <= 8 and 16 above.
     preamble_length: int = 32
-    path_hash_mode: int = 0
-    flood_region: str = ""  # Default region scope for flood packets; empty = unscoped (#90)
 
     # SX1262 and dispatcher tuning. Defaults mirror openhop_core 1.1.3.
     rx_boosted_gain: bool = True
@@ -47,6 +45,9 @@ class MeshcoreSettings:
     rx_delay_base: float = 0.0
     client_repeat: bool = False
     airtime_factor: float = 1.0
+
+    path_hash_mode: int = 0
+    flood_region: str = ""  # Default region scope for flood packets; empty = unscoped (#90)
 
     # Hardware (SPI/GPIO)
     hardware_preset: str = "uconsole"
