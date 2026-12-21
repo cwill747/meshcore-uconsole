@@ -9,6 +9,7 @@ import struct
 import time
 from typing import Callable
 
+from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.types import (
     EmitCallback,
     LocalIdentityProtocol,
@@ -479,6 +480,7 @@ async def send_advert(
     lat: float = 0.0,
     lon: float = 0.0,
     route_type: str = "flood",
+    options: AdvertOptions | None = None,
 ) -> SendResultDict:
     from openhop_core.protocol.packet_builder import PacketBuilder
 
@@ -490,6 +492,16 @@ async def send_advert(
         lon=lon,
         route_type=route_type,
     )
+    if options is not None and route_type == "flood":
+        from .region import apply_region_scope
+
+        packet.apply_path_hash_mode(options.path_bytes - 1, mark_applied=True)
+        if options.region is not None:
+            apply_region_scope(packet, options.region)
+        else:
+            # The user explicitly chose no scope. Suppress the default on this
+            # packet only, without changing concurrent channel or DM sends.
+            packet._flood_scope_applied = True
     dispatcher_result = await node.dispatcher.send_packet(packet, wait_for_ack=False)
     tx_metadata = getattr(packet, "_tx_metadata", None)
     success = bool(dispatcher_result) and tx_metadata is not None

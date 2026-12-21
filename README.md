@@ -133,6 +133,21 @@ MESHCORE_MOCK=1 ./scripts/run-gtk-pi.sh
 | `meshcore-console listen` | Listen for mesh packets and print decoded events to stdout |
 | `meshcore-console send` | Send a direct message to a named peer |
 
+### Send and schedule adverts
+
+With the radio connected, open **Send Advert** in the header. Choose **Flood**
+or **Direct (zero hop)**. For floods, use the saved radio defaults or choose
+1, 2 or 3 bytes per hop and a named region or **Unscoped**. These overrides
+apply only to this advert or schedule. **Include position** starts off and
+requires position sharing in Settings.
+
+**Send once** transmits immediately. **Start schedule** sends immediately and
+then at each interval before the duration expires. For example, 60 minutes
+for 480 minutes sends eight adverts. The schedule uses the choices at start
+and rechecks position sharing on every send. **Stop schedule**, disconnecting
+or quitting cancels future sends. Missed slots are skipped. The panel shows
+the last successful transmission and airtime when available.
+
 ### Hardware Troubleshooting
 
 If `doctor` fails on SPI/GPIO, confirm these before retrying:

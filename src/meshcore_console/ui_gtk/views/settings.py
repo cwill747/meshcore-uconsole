@@ -299,7 +299,7 @@ class SettingsView(Gtk.Box):
         # Row 7: Path Hash Mode (multi-byte)
         grid.attach(self._grid_label("Path Hash"), 0, 7, 1, 1)
         self._path_hash_combo = Gtk.ComboBoxText.new()
-        self._path_hash_combo.append("0", "1-byte (64 hops)")
+        self._path_hash_combo.append("0", "1-byte (63 hops)")
         self._path_hash_combo.append("1", "2-byte (32 hops)")
         self._path_hash_combo.append("2", "3-byte (21 hops)")
         self._path_hash_combo.set_active_id("0")

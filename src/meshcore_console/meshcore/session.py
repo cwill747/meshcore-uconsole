@@ -12,6 +12,7 @@ from typing import Any, AsyncIterator, Callable
 
 logger = logging.getLogger(__name__)
 
+from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.types import (
     EventServiceProtocol,
     EventSubscriberProtocol,
@@ -613,6 +614,7 @@ class OpenHopCoreSession:
         lat: float = 0.0,
         lon: float = 0.0,
         route_type: str = "flood",
+        options: AdvertOptions | None = None,
     ) -> SendResultDict:
         if self._node is None or self._identity is None:
             raise RuntimeError("Session is not started.")
@@ -626,6 +628,7 @@ class OpenHopCoreSession:
             lat=lat,
             lon=lon,
             route_type=route_type,
+            options=options,
         )
 
     async def discover_nodes(self) -> list[dict[str, Any]]:
