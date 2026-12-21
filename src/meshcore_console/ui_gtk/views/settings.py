@@ -23,6 +23,7 @@ from meshcore_console.meshcore.settings import (
     apply_preset,
 )
 from meshcore_console.ui_gtk.compat import choose_save_path
+from meshcore_console.ui_gtk.views.contact_settings import ContactSettings
 from meshcore_console.ui_gtk.widgets.qr_dialog import QrCodeDialog
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,8 @@ class SettingsView(Gtk.Box):
         right_col.append(self._build_map_panel())
         right_col.append(self._build_hardware_panel())
         right_col.append(self._build_logging_panel())
+        self._contacts = ContactSettings()
+        right_col.append(self._contacts)
         columns.append(right_col)
 
         # Actions bar at bottom
@@ -716,6 +719,7 @@ class SettingsView(Gtk.Box):
         # Logging
         self._log_level_combo.set_active_id(settings.log_level)
         self._set_switch("show_radio_error_toasts", settings.show_radio_error_toasts)
+        self._contacts.load(settings)
 
     def _collect_settings(self, allow_partial: bool = False) -> MeshcoreSettings:
         current = self._service.get_settings()
@@ -782,6 +786,7 @@ class SettingsView(Gtk.Box):
         # Logging
         out.log_level = self._log_level_combo.get_active_id() or "INFO"
         out.show_radio_error_toasts = self._switches["show_radio_error_toasts"].get_active()
+        self._contacts.collect(out)
 
         return out
 

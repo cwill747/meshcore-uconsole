@@ -37,6 +37,12 @@ class MeshcoreSettings:
     path_hash_mode: int = 0
     flood_region: str = ""  # Default region scope for flood packets; empty = unscoped (#90)
 
+    # Contacts. Each bit is 1 << advert type, with bit 0 for unknown types.
+    auto_add_contacts: bool = True
+    auto_add_types: int = 0b11111
+    auto_add_max_hops: int = -1  # -1 unlimited, 0 direct only
+    replace_oldest_contact: bool = True
+
     # Hardware (SPI/GPIO)
     hardware_preset: str = "uconsole"
     bus_id: int = 1
@@ -63,6 +69,14 @@ class MeshcoreSettings:
     # Comma-separated GPIO pins driven HIGH at init to power the radio, for
     # boards with a LoRa power-enable line (e.g. HG AIOv2).  Empty = none (#85).
     en_pins: str = ""
+
+    def should_auto_add(self, advert_type: int, hops: int) -> bool:
+        kind = advert_type if 1 <= advert_type <= 4 else 0
+        return (
+            self.auto_add_contacts
+            and bool(self.auto_add_types & (1 << kind))
+            and (self.auto_add_max_hops < 0 or hops <= self.auto_add_max_hops)
+        )
 
     def clone(self) -> "MeshcoreSettings":
         return replace(self)

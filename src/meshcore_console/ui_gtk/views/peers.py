@@ -88,7 +88,17 @@ class PeersView(Gtk.Box):
         contacts_header.set_margin_start(12)
         contacts_header.set_margin_top(10)
         contacts_header.set_margin_bottom(8)
-        contacts_column.append(contacts_header)
+        header = Gtk.Box(spacing=8)
+        contacts_header.set_hexpand(True)
+        header.append(contacts_header)
+        self._pending = Gtk.MenuButton(label="Pending")
+        self._pending.set_valign(Gtk.Align.CENTER)
+        self._pending.set_tooltip_text("Recent adverts skipped by contact settings")
+        self._pending.set_popover(Gtk.Popover())
+        self._pending.get_popover().connect("show", self._show_pending)
+        self._pending.set_visible(bool(service.pending_contacts()))
+        header.append(self._pending)
+        contacts_column.append(header)
 
         contacts_scroll = Gtk.ScrolledWindow.new()
         contacts_scroll.set_vexpand(True)
@@ -167,6 +177,43 @@ class PeersView(Gtk.Box):
         self._refresh_peers()
         self._event_store.connect("events-available", lambda _store: self._poll_peers())
 
+    def _show_pending(self, popover: Gtk.Popover) -> None:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        status = Gtk.Label(label="Recent adverts · this session", xalign=0)
+        box.append(status)
+        scroll = Gtk.ScrolledWindow(min_content_height=230, min_content_width=320)
+        box.append(scroll)
+        rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        scroll.set_child(rows)
+
+        def approve(button: Gtk.Button, key: str) -> None:
+            if self._service.add_pending_contact(key):
+                popover.popdown()
+                self._poll_peers()
+            elif key in self._service.pending_contacts():
+                status.set_text("Contact list full. No eligible replacement.")
+            else:
+                status.set_text("Advert expired. Reopen Pending.")
+                button.set_sensitive(False)
+
+        for key, name in self._service.pending_contacts().items():
+            row = Gtk.Box(spacing=8)
+            label = Gtk.Label(
+                label=name,
+                xalign=0,
+                hexpand=True,
+                max_width_chars=20,
+                ellipsize=Pango.EllipsizeMode.END,
+            )
+            label.set_tooltip_text(key)
+            row.append(label)
+            row.append(Gtk.Label(label=key[:10]))
+            button = Gtk.Button(label="Add")
+            button.connect("clicked", approve, key)
+            row.append(button)
+            rows.append(row)
+        popover.set_child(box)
+
     # -- Search ----------------------------------------------------------------
 
     def start_search(self) -> None:
@@ -218,6 +265,7 @@ class PeersView(Gtk.Box):
     def _poll_peers(self) -> bool:
         """Check for peer changes and refresh if needed."""
         peers = self._service.list_peers()
+        self._pending.set_visible(bool(self._service.pending_contacts()))
         snapshot = self._peer_snapshot(peers)
         if snapshot != self._last_peer_snapshot:
             self._refresh_peers()

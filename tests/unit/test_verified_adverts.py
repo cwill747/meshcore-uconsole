@@ -186,3 +186,87 @@ def test_a_password_is_saved_for_the_repeaters_key(tmp_path, monkeypatch) -> Non
     assert client._repeater_password_store.list_saved() == [KEY]
     client.delete_saved_repeater_password("Bergblick")
     assert client.get_saved_repeater_password("Bergblick") is None
+
+
+def test_manual_review_uses_latest_verified_key_and_keeps_packets(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    client._settings.auto_add_contacts = False
+    packet = {"type": EventType.PACKET, "data": {"advert_name": "Raw", "sender_pubkey": KEY}}
+    client._append_event(packet)
+    client.poll_events()
+    assert not client.pending_contacts()
+    assert any(p["data"].get("advert_name") == "Raw" for p in client.list_stored_packets())
+    assert not client.add_pending_contact(KEY)
+
+    client._process_event_for_peers(verified("Bravo", 5))
+    client._process_event_for_peers(verified("Replay", 4))
+    assert client.pending_contacts() == {KEY: "Bravo"}
+    assert not client.list_peers()
+    assert not client._advert_timestamps
+    assert client.add_pending_contact(KEY)
+    assert not client.pending_contacts()
+    assert not client.add_pending_contact(KEY)
+    client._process_event_for_peers(verified("Charlie", 6))
+    assert [p.display_name for p in client.list_peers()] == ["Charlie"]
+    assert client._peer_store.get("Charlie").public_key == KEY
+
+
+def test_auto_add_type_and_hop_filters_round_trip(tmp_path, monkeypatch):
+    client = _client(tmp_path, monkeypatch)
+    settings = client.get_settings()
+    settings.auto_add_types = 1 << 4
+    settings.auto_add_max_hops = 1
+    settings.replace_oldest_contact = False
+    client._settings_store.save(settings)
+    client._settings = client._settings_store.load()
+    assert client.get_settings() == settings
+    for kind in (0, 1, 2, 3, 4):
+        evt = _advert(str(kind), f"{kind:02x}" * 32, 1)
+        evt["data"].update(contact_type=kind, inbound_path=b"abc", path_len_encoded=0x81)
+        client._process_event_for_peers(evt)
+    assert [p.display_name for p in client.list_peers()] == ["4"]
+    assert len(client.pending_contacts()) == 4
+    other = verified("Sensor", 5)
+    other["data"].update(contact_type=4, inbound_path=b"abcd", path_len_encoded=0x42)
+    client._process_event_for_peers(other)
+    assert KEY in client.pending_contacts()
+    client._settings.auto_add_max_hops = 0
+    other["data"].update(inbound_path=b"", path_len_encoded=0x80, advert_timestamp=6)
+    client._process_event_for_peers(other)
+    assert KEY not in client.pending_contacts()
+    assert client._peer_store.get("Sensor").public_key == KEY
+
+
+def test_pending_queue_bounded_and_approval_does_not_replace_names(tmp_path, monkeypatch):
+    from meshcore_console.meshcore import client as client_mod
+
+    monkeypatch.setattr(client_mod, "MAX_PENDING_CONTACTS", 1)
+    client = _client(tmp_path, monkeypatch)
+    client._process_event_for_peers(verified("Alice", 1))
+    client._settings.auto_add_contacts = False
+    client._process_event_for_peers(_advert("Bob", "cc" * 32, 1))
+    client._process_event_for_peers(_advert("Alice", "dd" * 32, 2))
+    assert not client.add_pending_contact("cc" * 32)
+    assert client.add_pending_contact("dd" * 32)
+    assert client._peer_store.get("Alice").public_key == KEY
+    assert client._peer_store.get("Alice (dddddd)").public_key == "dd" * 32
+
+
+def test_full_table_declines_without_an_eligible_victim(tmp_path, monkeypatch):
+    from meshcore_console.meshcore import client as client_mod
+
+    monkeypatch.setattr(client_mod, "MAX_PEERS", 1)
+    client = _client(tmp_path, monkeypatch)
+    client._process_event_for_peers(verified("Alice", 1))
+    client._settings.replace_oldest_contact = False
+    key = "ab" * 32
+    client._process_event_for_peers(_advert("Bob", key, 1))
+    assert not client.add_pending_contact(key)
+    client._settings.replace_oldest_contact = True
+    client.set_favorite(KEY[:16], True)
+    assert not client.add_pending_contact(key)
+    assert len(client.list_peers()) == len(client._peer_store) == 1
+    assert key not in client._advert_timestamps
+    client.set_favorite(KEY[:16], False)
+    assert client.add_pending_contact(key)
+    assert [p.display_name for p in client.list_peers()] == ["Bob"]
