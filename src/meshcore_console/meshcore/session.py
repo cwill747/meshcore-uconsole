@@ -441,6 +441,7 @@ class OpenHopCoreSession:
                 await asyncio.sleep(delay)
                 self._radio = create_radio(SX1262Radio, hardware_config, self._log)
         self._log("radio.begin() returned successfully")
+        self.config.tuning.configure_radio(self._radio)
 
         self._event_service = EventService()
         self._log("creating MeshNode")
@@ -465,6 +466,7 @@ class OpenHopCoreSession:
         )
         attach_dispatcher_callbacks(node=self._node, emit=self._emit, logger=self._log)
 
+        self.config.tuning.configure_dispatcher(self._node.dispatcher)
         mode = self.config.path_hash_mode
         if mode and 0 <= mode <= 2:
             self._node.dispatcher.set_default_path_hash_mode(mode)

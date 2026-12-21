@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, replace
 
+from .radio_tuning import RadioTuning
 from .settings import MeshcoreSettings
 
 
@@ -13,6 +14,7 @@ class RuntimeRadioConfig:
     path_hash_mode: int = 0
     flood_region: str = ""
     hardware: "HardwareRadioConfig | None" = None
+    tuning: RadioTuning = RadioTuning()
 
 
 @dataclass(slots=True)
@@ -182,4 +184,5 @@ def runtime_config_from_settings(settings: MeshcoreSettings) -> RuntimeRadioConf
         path_hash_mode=settings.path_hash_mode,
         flood_region=settings.flood_region,
         hardware=hardware,
+        tuning=RadioTuning.from_settings(settings, hardware.frequency),
     )
