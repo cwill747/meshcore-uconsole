@@ -487,6 +487,10 @@ row:focus-visible {
   background: alpha(@mc_surface, 0.95);
 }
 
+.message-bubble.inspected {
+  box-shadow: 0 0 0 2px @mc_accent;
+}
+
 .message-body {
   font-size: 16px;
 }

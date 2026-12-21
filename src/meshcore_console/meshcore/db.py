@@ -118,7 +118,35 @@ MIGRATIONS: list[tuple[str, ...]] = [
     # v10 -> v11: DM threads are keyed by the peer's public key ("dm:<key>")
     # instead of its name; the move happens in _key_dm_threads().
     (),
+    # v11 -> v12: keep the associated frame as long as its message.
+    (),
 ]
+
+
+def _add_message_packets(conn: sqlite3.Connection) -> None:
+    if "packet_data" not in {row[1] for row in conn.execute("PRAGMA table_info(messages)")}:
+        conn.execute("ALTER TABLE messages ADD COLUMN packet_data TEXT")
+    # Only received group messages used the packet hash as their stable ID.
+    # Never pair messages by text, sender or proximity in the feed. A repeated
+    # frame can have a different route, so require the saved path to agree.
+    conn.execute("""
+        WITH frames AS (
+            SELECT upper(json_extract(data, '$.data.packet_hash')) AS hash,
+                   json_extract(data, '$.data') AS packet
+            FROM packets
+            WHERE json_valid(data) AND json_extract(data, '$.type') = 'packet'
+              AND json_extract(data, '$.data.payload_type_name') = 'GRP_TXT'
+        )
+        UPDATE messages AS m SET packet_data = f.packet
+        FROM (
+            SELECT hash, packet, coalesce(json_extract(packet, '$.path_hops'), '[]') AS hops
+            FROM frames GROUP BY hash, hops HAVING count(*) = 1
+        ) AS f
+        WHERE m.is_outgoing = 0 AND m.channel_id NOT LIKE 'dm:%'
+          AND m.packet_data IS NULL AND length(m.message_id) = 16 AND m.message_id NOT GLOB '*[^a-fA-F0-9]*'
+          AND upper(m.message_id) = f.hash
+          AND json(coalesce(m.path_hops, '[]')) = f.hops
+    """)
 
 
 def _get_version(conn: sqlite3.Connection) -> int:
@@ -294,6 +322,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
             _bind_repeater_passwords_to_keys(conn)
         if current < 11:
             _key_dm_threads(conn)
+        if current < 12:
+            _add_message_packets(conn)
         conn.execute("UPDATE schema_version SET version = ?", (target,))
     except BaseException:
         conn.rollback()

@@ -320,6 +320,7 @@ def packet_to_dict(packet: Any) -> PacketDataDict:
         "advert_lat": advert_info.get("advert_lat"),
         "advert_lon": advert_info.get("advert_lon"),
         "path_len": hop_count,
+        "path_hash_size": packet.get_path_hash_size(),
         "path_hops": path_hops,
         "packet_hash": packet_hash,
         "control_type": control_type,

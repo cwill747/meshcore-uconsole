@@ -81,6 +81,15 @@ def _text_message_contact(contact: object) -> object:
     return normalized
 
 
+def _sent_frame(packet) -> dict:
+    """Capture after dispatch, when route, scope and hash width are final."""
+    from .packet_codec import packet_to_dict
+
+    data = packet_to_dict(packet)
+    data.update(wire_hex=packet.write_to().hex(), rssi=None, snr=None)
+    return data
+
+
 DM_ATTEMPTS = 3
 
 
@@ -111,7 +120,11 @@ async def send_text(
         original = _resolve_contact(node, peer_name)
     timestamp = int(time.time())
     ack_crc = 0
+    frame = None
+    acked = False
+    tries = 0
     for attempt in range(attempts):
+        tries += 1
         if attempt == attempts - 1 and attempt > 0 and getattr(original, "out_path_len", -1) >= 0:
             original.out_path_len = -1  # type: ignore[attr-defined]  # route went stale
             original.out_path = []  # type: ignore[attr-defined]
@@ -124,9 +137,15 @@ async def send_text(
             message_type=_route_type(contact),
             timestamp=timestamp,
         )
-        if await node.dispatcher.send_packet(pkt, wait_for_ack=True, expected_crc=ack_crc):
-            return {"success": True, "attempts": attempt + 1, "crc": ack_crc}
-    return {"success": False, "attempts": attempts, "crc": ack_crc}
+        acked = await node.dispatcher.send_packet(pkt, wait_for_ack=True, expected_crc=ack_crc)
+        if getattr(pkt, "_tx_metadata", None) is not None:
+            frame = _sent_frame(pkt)
+        if acked:
+            break
+    result: dict = {"success": acked, "attempts": tries, "crc": ack_crc}
+    if frame:
+        result["packet_data"] = frame
+    return result
 
 
 async def send_group_text(
@@ -161,7 +180,12 @@ async def send_group_text(
     if region_scope:
         apply_region_scope(pkt, region_scope)
     success = await node.dispatcher.send_packet(pkt, wait_for_ack=False)
-    return {"success": success, "group": channel_name, "region_scope": region_scope}
+    return {
+        "success": success,
+        "group": channel_name,
+        "region_scope": region_scope,
+        "packet_data": _sent_frame(pkt) if success else None,
+    }
 
 
 async def request_telemetry(

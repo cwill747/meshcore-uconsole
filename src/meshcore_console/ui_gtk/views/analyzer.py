@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -65,6 +66,9 @@ class PacketRecord:
     header_byte: int | None = None
     channel_name: str = ""
     transport_codes: list[int] | None = None
+    wire_hex: str = ""
+    path_hash_size: int | None = None
+    outgoing: bool = False
 
 
 def scope_text(packet: PacketRecord, service: MeshcoreService) -> str | None:
@@ -230,19 +234,7 @@ class AnalyzerView(Gtk.Box):
         center_overlay.add_overlay(self._details_revealer)
         center_overlay.set_measure_overlay(self._details_revealer, False)
 
-        self._details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self._details.add_css_class("panel-card")
-        self._details.add_css_class("analyzer-details")
-        self._details.add_css_class("analyzer-drawer")
-        self._details.set_size_request(self._layout.analyzer_details_width, -1)
-
-        self._details_scroll = Gtk.ScrolledWindow()
-        self._details_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self._details_scroll.set_vexpand(True)
-        self._details_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self._details_scroll.set_child(self._details_content)
-        self._details.append(self._details_scroll)
-
+        self._details = PacketDetails(service, layout, self._on_close_details_clicked)
         self._details_revealer.set_child(self._details)
 
         self._event_store.connect("events-available", lambda _store: self._poll_events())
@@ -256,7 +248,7 @@ class AnalyzerView(Gtk.Box):
             stored = self._service.list_stored_packets(limit=400)
             # stored is chronological [oldest...newest], appendleft reverses to newest-first
             for packet_event in stored:
-                record = self._event_to_record(packet_event)
+                record = self.packet_record(packet_event)
                 if record is not None:
                     self._packets.appendleft(record)
             if stored:
@@ -293,7 +285,9 @@ class AnalyzerView(Gtk.Box):
         if packet.node != "Unknown":
             actions.append(("Only this node's packets", lambda: self.search_for(packet.node)))
         if packet.raw_hex:
-            actions.append(("Copy packet as hex", lambda: copy_text(self, packet.raw_hex)))
+            actions.append(
+                ("Copy packet as hex", lambda: copy_text(self, packet.wire_hex or packet.raw_hex))
+            )
         peer = next((p for p in self._service.list_peers() if p.display_name == packet.node), None)
         if peer is not None:
             actions += node_actions(self, self._service, peer, "analyzer")
@@ -331,7 +325,7 @@ class AnalyzerView(Gtk.Box):
             if etype in (EventType.MESH_CHANNEL_MESSAGE_NEW, EventType.MESH_MESSAGE_NEW):
                 self._enrich_recent_record(event)
                 continue
-            record = self._event_to_record(event)
+            record = self.packet_record(event)
             if record is not None:
                 self._packets.appendleft(record)
                 new_records.append(record)
@@ -356,11 +350,14 @@ class AnalyzerView(Gtk.Box):
         msg_text = data.get("message_text") or data.get("payload_text") or data.get("text") or ""
         channel = data.get("channel_name") or ""
 
-        # Find the most recent matching unenriched record (newest is at index 0)
+        # Never attach decoded text to another message of the same type.
+        key = str(data.get("packet_hash") or data.get("message_id") or "")[:16].upper()
+        if not key:
+            return
         for record in self._packets:
-            if record.packet_type != target_type:
+            if record.packet_type != target_type or record.packet_hash.upper() != key:
                 continue
-            if record.node != "Unknown":
+            if record.payload_text:
                 continue  # Already enriched
             # Update the record fields
             if sender:
@@ -445,7 +442,8 @@ class AnalyzerView(Gtk.Box):
             child = child.get_next_sibling()
             idx += 1
 
-    def _event_to_record(self, event: dict[str, object]) -> PacketRecord | None:
+    @staticmethod
+    def packet_record(event: dict[str, object]) -> PacketRecord | None:
         event_type = str(event.get("type", ""))
 
         # Only process decoded "packet" events for main display
@@ -538,7 +536,7 @@ class AnalyzerView(Gtk.Box):
         transport_codes = [int(c) for c in raw_codes] if raw_codes else None
 
         # Use stored timestamp if available, otherwise current time
-        timestamp, date = self._parse_event_timestamp(event)
+        timestamp, date = AnalyzerView._parse_event_timestamp(event)
 
         return PacketRecord(
             timestamp=timestamp,
@@ -561,6 +559,9 @@ class AnalyzerView(Gtk.Box):
             header_byte=header_byte,
             channel_name=channel_name,
             transport_codes=transport_codes,
+            wire_hex=data.get("wire_hex") or "",
+            path_hash_size=data.get("path_hash_size"),
+            outgoing=bool(data.get("outgoing")),
         )
 
     @staticmethod
@@ -568,7 +569,8 @@ class AnalyzerView(Gtk.Box):
         """Extract human-readable content based on packet type."""
         return get_handler(packet_type).content_summary(data)
 
-    def _parse_event_timestamp(self, event: dict[str, object]) -> tuple[str, str]:
+    @staticmethod
+    def _parse_event_timestamp(event: dict[str, object]) -> tuple[str, str]:
         """Extract timestamp and date from event, falling back to current time.
 
         Returns (time_str, date_str) where time_str is "HH:MM:SS.mm" and
@@ -805,53 +807,11 @@ class AnalyzerView(Gtk.Box):
         self._details_revealer.set_reveal_child(True)
 
     def _refresh_details(self) -> None:
-        clear_children(self._details_content)
-        adj = self._details_scroll.get_vadjustment()
-        if adj:
-            adj.set_value(0)
-
-        if self._selected_packet is None:
+        packet = self._selected_packet
+        if packet is None:
             self._details_revealer.set_reveal_child(False)
             return
-
-        packet = self._selected_packet
-
-        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        title = Gtk.Label(label="Packet Details")
-        title.add_css_class("panel-title")
-        title.set_halign(Gtk.Align.START)
-        title.set_hexpand(True)
-        title_row.append(title)
-
-        close = Gtk.Button.new_from_icon_name("window-close-symbolic")
-        close.add_css_class("flat")
-        close.update_property([Gtk.AccessibleProperty.LABEL], ["Close details"])
-        close.connect("clicked", self._on_close_details_clicked)
-        title_row.append(close)
-        self._details_content.append(title_row)
-
-        subtitle = Gtk.Label(label=f"{packet.packet_type}  •  ID: {packet.packet_id}")
-        subtitle.add_css_class("panel-muted")
-        subtitle.set_halign(Gtk.Align.START)
-        subtitle.set_ellipsize(Pango.EllipsizeMode.END)
-        subtitle.set_single_line_mode(True)
-        subtitle.set_max_width_chars(28)
-        self._details_content.append(subtitle)
-
-        wrap = self._layout.detail_block_wrap_chars
-        self._details_content.append(DetailBlock("Timestamp", packet.timestamp, wrap_chars=wrap))
-        self._details_content.append(
-            DetailBlock(
-                "Radio Signal",
-                f"RSSI {signal_part(packet.rssi, '{:d} dBm')}   "
-                f"SNR {signal_part(packet.snr, '{:.2f} dB')}",
-                wrap_chars=wrap,
-            )
-        )
-        self._details_content.append(self._packet_info_block(packet))
-        self._details_content.append(self._decoded_payload_block(packet))
-        self._details_content.append(self._routing_block(packet))
-        self._details_content.append(self._raw_block(packet))
+        self._details.render(packet)
 
         # "View in Channel" action for group text/data packets
         if packet.channel_name and packet.packet_type in ("GRP_TXT", "GRP_DATA"):
@@ -865,7 +825,7 @@ class AnalyzerView(Gtk.Box):
             nav_btn.connect(
                 "clicked", lambda _b, ch=packet.channel_name: self._navigate_to_channel(ch)
             )
-            self._details_content.append(nav_btn)
+            self._details.content.append(nav_btn)
 
     def close_active_detail(self) -> bool:
         """Close the details panel if open. Returns True if something was closed."""
@@ -889,6 +849,90 @@ class AnalyzerView(Gtk.Box):
     def _navigate_to_channel(self, channel_name: str) -> None:
         """Navigate to messages view and select the given channel."""
         navigate(self, "messages", ("select_channel", channel_name))
+
+    @staticmethod
+    def _type_class(packet_type: str) -> str:
+        """Map packet type to CSS class for styling."""
+        return get_handler(packet_type).css_class
+
+    @staticmethod
+    def _header_label(text: str, chars: int) -> Gtk.Label:
+        label = Gtk.Label(label=text)
+        label.add_css_class("panel-muted")
+        label.set_xalign(0)
+        label.set_halign(Gtk.Align.START)
+        if chars > 0:
+            label.set_width_chars(chars)
+            label.set_max_width_chars(chars)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        label.set_single_line_mode(True)
+        return label
+
+
+class PacketDetails(Gtk.Box):
+    """One scrollable packet inspector shared by Analyzer and Messages."""
+
+    def __init__(self, service: MeshcoreService, layout: Layout, on_close: Callable) -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self._service = service
+        self._layout = layout
+        self.add_css_class("panel-card")
+        self.add_css_class("analyzer-details")
+        self.add_css_class("analyzer-drawer")
+        self.set_size_request(layout.analyzer_details_width, -1)
+        title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        title = Gtk.Label(label="Packet Details")
+        title.add_css_class("panel-title")
+        title.set_halign(Gtk.Align.START)
+        title.set_hexpand(True)
+        title_row.append(title)
+
+        close = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        close.add_css_class("flat")
+        close.update_property([Gtk.AccessibleProperty.LABEL], ["Close details"])
+        close.connect("clicked", on_close)
+        title_row.append(close)
+        self.append(title_row)
+
+        self.scroll = Gtk.ScrolledWindow(vexpand=True)
+        self.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.scroll.set_child(self.content)
+        self.append(self.scroll)
+
+    def reset(self) -> None:
+        clear_children(self.content)
+        self.scroll.get_vadjustment().set_value(0)
+
+    def render(self, packet: PacketRecord) -> None:
+        self.reset()
+        subtitle = Gtk.Label(label=f"{packet.packet_type}  •  ID: {packet.packet_id}")
+        subtitle.add_css_class("panel-muted")
+        subtitle.set_halign(Gtk.Align.START)
+        subtitle.set_ellipsize(Pango.EllipsizeMode.END)
+        subtitle.set_single_line_mode(True)
+        subtitle.set_max_width_chars(28)
+        self.content.append(subtitle)
+
+        self.content.append(
+            self._text_block(
+                "Sent" if packet.outgoing else "Received", f"{packet.date} {packet.timestamp}"
+            )
+        )
+        if not packet.outgoing:
+            self.content.append(
+                self._text_block(
+                    "Radio Signal",
+                    f"RSSI {signal_part(packet.rssi, '{:d} dBm')}   "
+                    f"SNR {signal_part(packet.snr, '{:.2f} dB')}",
+                )
+            )
+        self.content.append(self._packet_info_block(packet))
+        self.content.append(self._routing_block(packet))
+        self.content.append(
+            self._text_block("Decoded Payload", packet.payload_text or "(binary payload)")
+        )
+        self.content.append(self._raw_block(packet))
 
     def _packet_info_block(self, packet: PacketRecord) -> DetailBlock:
         wrap = self._layout.detail_block_wrap_chars
@@ -919,11 +963,18 @@ class AnalyzerView(Gtk.Box):
         block.set_content(info_label)
         return block
 
-    def _decoded_payload_block(self, packet: PacketRecord) -> DetailBlock:
-        payload = packet.payload_text if packet.payload_text else "(binary payload)"
-        return DetailBlock(
-            "Decoded Payload", payload, wrap_chars=self._layout.detail_block_wrap_chars
+    def _text_block(self, title: str, text: str) -> DetailBlock:
+        block = DetailBlock(title)
+        label = Gtk.Label(
+            label=text,
+            xalign=0,
+            selectable=True,
+            wrap=True,
+            max_width_chars=self._layout.detail_block_wrap_chars,
         )
+        label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        block.set_content(label)
+        return block
 
     def _routing_block(self, packet: PacketRecord) -> DetailBlock:
         block = DetailBlock("Routing", wrap_chars=self._layout.detail_block_wrap_chars)
@@ -935,7 +986,11 @@ class AnalyzerView(Gtk.Box):
             route_desc = (
                 f"{packet.route_type} ({packet.path_len} hop{'s' if packet.path_len != 1 else ''})"
             )
-        route_label = Gtk.Label(label=route_desc)
+        if packet.path_hash_size and packet.packet_type != "TRACE":
+            route_desc += f"\n{packet.path_hash_size} B per hop"
+        route_label = Gtk.Label(label=route_desc, xalign=0)
+        route_label.set_wrap(True)
+        route_label.set_max_width_chars(self._layout.detail_block_wrap_chars)
         route_label.add_css_class("route-hop")
         route_label.set_halign(Gtk.Align.START)
         block.set_content(route_label)
@@ -971,11 +1026,13 @@ class AnalyzerView(Gtk.Box):
             self_name = self._service.get_status().node_id
 
             path = PathVisualization(
-                hops=packet.path_hops,
+                hops=list(reversed(packet.path_hops)) if packet.outgoing else packet.path_hops,
                 peers=all_peers,
-                arrow="←",
+                arrow="→" if packet.outgoing else "←",
                 start=(self_prefix, self_name, None, STYLE_SELF),
-                end=(sender_prefix, sender_name, sender_peer, STYLE_DEFAULT),
+                end=None
+                if packet.outgoing
+                else (sender_prefix, sender_name, sender_peer, STYLE_DEFAULT),
             )
             path.set_margin_top(4)
             block.set_content(path)
@@ -991,9 +1048,9 @@ class AnalyzerView(Gtk.Box):
         return block
 
     def _raw_block(self, packet: PacketRecord) -> DetailBlock:
-        raw_display = packet.raw_hex if packet.raw_hex else "(no raw data)"
+        raw_display = packet.wire_hex or packet.raw_hex or "(no raw data)"
         wrap = self._layout.detail_block_wrap_chars
-        block = DetailBlock("Raw Packet", wrap_chars=wrap)
+        block = DetailBlock("Raw Packet" if packet.wire_hex else "Raw Payload", wrap_chars=wrap)
         formatted = DetailBlock._wrap_text(raw_display, wrap)
         raw = Gtk.Label(label=formatted)
         raw.add_css_class("analyzer-raw")
@@ -1002,21 +1059,3 @@ class AnalyzerView(Gtk.Box):
         raw.set_selectable(True)
         block.set_content(raw)
         return block
-
-    @staticmethod
-    def _type_class(packet_type: str) -> str:
-        """Map packet type to CSS class for styling."""
-        return get_handler(packet_type).css_class
-
-    @staticmethod
-    def _header_label(text: str, chars: int) -> Gtk.Label:
-        label = Gtk.Label(label=text)
-        label.add_css_class("panel-muted")
-        label.set_xalign(0)
-        label.set_halign(Gtk.Align.START)
-        if chars > 0:
-            label.set_width_chars(chars)
-            label.set_max_width_chars(chars)
-        label.set_ellipsize(Pango.EllipsizeMode.END)
-        label.set_single_line_mode(True)
-        return label

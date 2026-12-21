@@ -104,6 +104,8 @@ class Message:
     rssi: int | None = None
     # Outgoing DMs: True once ACKed, False if no ACK came; None otherwise (not stored).
     delivered: bool | None = None
+    # Packet fields captured before the rolling analyzer history expires.
+    packet_data: dict | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)

@@ -38,8 +38,9 @@ def attach_dispatcher_callbacks(
 ) -> None:
     dispatcher = node.dispatcher
 
-    async def on_packet(packet: Any) -> None:
+    async def on_packet(packet: Any, raw_data: bytes) -> None:
         data = packet_to_dict(packet)
+        data["wire_hex"] = raw_data.hex()
         logger(
             "packet rx "
             f"type={data.get('payload_type_name')}({data.get('payload_type')}) "
@@ -77,7 +78,7 @@ def attach_dispatcher_callbacks(
     async def _on_raw_packet_combined(
         packet: Any, raw_data: bytes, analysis: dict[str, Any] | None = None
     ) -> None:
-        await on_packet(packet)
+        await on_packet(packet, raw_data)
         await on_raw_packet(packet, raw_data, analysis)
 
     dispatcher.set_raw_packet_callback(_on_raw_packet_combined)

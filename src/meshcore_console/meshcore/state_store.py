@@ -23,8 +23,8 @@ class MessageStore:
     def append(self, message: Message) -> None:
         self._conn.execute(
             "INSERT OR IGNORE INTO messages "
-            "(message_id, sender_id, body, channel_id, created_at, is_outgoing, path_len, snr, rssi, path_hops) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(message_id, sender_id, body, channel_id, created_at, is_outgoing, path_len, snr, rssi, path_hops, packet_data) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 message.message_id,
                 message.sender_id,
@@ -36,6 +36,7 @@ class MessageStore:
                 message.snr,
                 message.rssi,
                 json.dumps(message.path_hops) if message.path_hops else None,
+                json.dumps(message.packet_data) if message.packet_data else None,
             ),
         )
         # Prune the oldest messages of this channel beyond the limit.  The limit
@@ -59,14 +60,14 @@ class MessageStore:
     def get_all(self) -> list[Message]:
         rows = self._conn.execute(
             "SELECT message_id, sender_id, body, channel_id, created_at, "
-            "is_outgoing, path_len, snr, rssi, path_hops FROM messages ORDER BY created_at"
+            "is_outgoing, path_len, snr, rssi, path_hops, packet_data FROM messages ORDER BY created_at"
         ).fetchall()
         return [_row_to_message(r) for r in rows]
 
     def get_for_channel(self, channel_id: str, limit: int = 50) -> list[Message]:
         rows = self._conn.execute(
             "SELECT message_id, sender_id, body, channel_id, created_at, "
-            "is_outgoing, path_len, snr, rssi, path_hops FROM messages "
+            "is_outgoing, path_len, snr, rssi, path_hops, packet_data FROM messages "
             "WHERE channel_id = ? ORDER BY created_at",
             (channel_id,),
         ).fetchall()
@@ -248,6 +249,7 @@ def _row_to_message(row: tuple) -> Message:
         path_hops=path_hops,
         snr=row[7],
         rssi=row[8],
+        packet_data=json.loads(row[10]) if len(row) > 10 and row[10] else None,
     )
 
 
