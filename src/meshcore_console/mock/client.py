@@ -107,6 +107,12 @@ class MockMeshcoreClient(MeshcoreService):
             last_seen=datetime.now(UTC),
         )
 
+    def pending_contacts(self) -> dict[str, str]:
+        return {}
+
+    def add_pending_contact(self, public_key: str) -> bool:
+        return False
+
     def list_peers(self) -> list[Peer]:
         return sorted(self._peers.values(), key=lambda p: p.display_name)
 

@@ -125,6 +125,28 @@ Use mock mode on Pi if desired:
 MESHCORE_MOCK=1 ./scripts/run-gtk-pi.sh
 ```
 
+### Advanced radio tuning
+
+Open **Settings → Radio Settings → Advanced radio tuning**. Save and restart
+the app to apply changes. The CLI reads these settings on its next run.
+
+- **Boost RX gain** starts on, matching the SX1262 driver. Turn it off for
+  power-saving gain. Channel activity detection (CAD) uses two symbols and
+  automatic thresholds by default. Custom peak and minimum values override
+  the spreading-factor defaults.
+- **Multiple ACKs** adds a redundant acknowledgment for routed direct texts.
+  **RX delay base** adjusts the quality-dependent delay for received floods.
+  Zero keeps processing immediate.
+- **Client repeat** forwards other nodes' packets. It starts off and only
+  works on the companion defaults of 433, 869.495 and 918 MHz. A frequency
+  override outside these choices disables forwarding. While repeating, an
+  airtime factor of 1 gives a 50% transmit budget, 9 gives 10% and 99 gives
+  1%. Check local operating limits before enabling forwarding.
+
+The SX1262 wrapper always checks channel activity before transmission.
+openhop-core 1.1.3 has no independent interference threshold, periodic AGC
+reset or adjustable flood/direct retransmit delay factors.
+
 ### CLI Commands
 
 | Command | Description |
@@ -183,6 +205,18 @@ command line. Notable radio bring-up flags:
 - `MESHCORE_USE_GPIOD_BACKEND=1` — poll for IRQ edges instead of asking the
   kernel for edge interrupts. Try this if the radio connects but receives
   nothing, which happens on kernels that reject the edge request.
+
+### Telemetry privacy
+
+Under **Settings → Public Info**, choose who can request **Telemetry replies**
+(Off, Favorites only, or All contacts). Replies include battery voltage when
+available. **Position in replies** separately controls who can also receive
+live GPS or the fixed coordinates above. It defaults to Off on new installs.
+Upgrades preserve your previous audience. Turning replies off prevents all
+telemetry responses. Changes apply on save.
+
+**Position in adverts** controls broadcasts independently. Your own map
+can still use GPS with both sharing options off.
 
 ### Operating offline
 

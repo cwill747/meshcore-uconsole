@@ -15,6 +15,7 @@ class MeshcoreSettings:
     share_position: bool = False  # Share GPS position in adverts
     allow_telemetry: bool = True  # Allow telemetry requests from other nodes
     telemetry_favorites_only: bool = False
+    telemetry_location: str = "off"  # off, favorites or all eligible recipients
     autoconnect: bool = False  # Automatically connect to radio on app startup
     # Permit explicit Protomaps area downloads and refreshes.
     online_map_tiles: bool = True
@@ -34,8 +35,26 @@ class MeshcoreSettings:
     tx_power: int = 22
     # MeshCore >= 1.16 sends 32 preamble symbols at SF <= 8 and 16 above.
     preamble_length: int = 32
+
+    # SX1262 and dispatcher tuning. Defaults mirror openhop_core 1.1.3.
+    rx_boosted_gain: bool = True
+    cad_symbols: int = 2
+    custom_cad: bool = False
+    cad_peak: int = 22
+    cad_min: int = 10
+    multi_acks: bool = False
+    rx_delay_base: float = 0.0
+    client_repeat: bool = False
+    airtime_factor: float = 1.0
+
     path_hash_mode: int = 0
     flood_region: str = ""  # Default region scope for flood packets; empty = unscoped (#90)
+
+    # Contacts. Each bit is 1 << advert type, with bit 0 for unknown types.
+    auto_add_contacts: bool = True
+    auto_add_types: int = 0b11111
+    auto_add_max_hops: int = -1  # -1 unlimited, 0 direct only
+    replace_oldest_contact: bool = True
 
     # Hardware (SPI/GPIO)
     hardware_preset: str = "uconsole"
@@ -63,6 +82,14 @@ class MeshcoreSettings:
     # Comma-separated GPIO pins driven HIGH at init to power the radio, for
     # boards with a LoRa power-enable line (e.g. HG AIOv2).  Empty = none (#85).
     en_pins: str = ""
+
+    def should_auto_add(self, advert_type: int, hops: int) -> bool:
+        kind = advert_type if 1 <= advert_type <= 4 else 0
+        return (
+            self.auto_add_contacts
+            and bool(self.auto_add_types & (1 << kind))
+            and (self.auto_add_max_hops < 0 or hops <= self.auto_add_max_hops)
+        )
 
     def clone(self) -> "MeshcoreSettings":
         return replace(self)

@@ -106,6 +106,7 @@ CONNECT_TIMEOUT_S = 30.0
 # Three DM attempts, each: listen-before-talk (up to 4 s), airtime, 5 s ACK wait.
 DM_SEND_TIMEOUT_S = 45.0
 MAX_PEERS = 500
+MAX_PENDING_CONTACTS = 100
 MAP_VIEW_KEY = "ui.map_view"  # settings-table row: the map's last view
 # Repeater neighbour lists: firmware fills at most 130 bytes of entries per
 # reply (key prefix + 4-byte age + 1-byte SNR each).
@@ -183,6 +184,7 @@ class MeshcoreClient(MeshcoreService):
     ) -> None:
         self._connected = False
         self._connect_lock = threading.RLock()
+        self._pending_contacts: dict[str, MeshEventDict] = {}
         self._advert_timestamps: dict[str, int] = {}  # newest advert per public key
         self._event_notify: Callable[[], None] | None = None
         # deque: worker threads append while the GTK thread drains it
@@ -771,7 +773,25 @@ class MeshcoreClient(MeshcoreService):
             self._rename_peer(current, name)
         return name
 
-    def _make_room_for_peer(self) -> None:
+    def pending_contacts(self) -> dict[str, str]:
+        return {key: data["name"] for key, data in reversed(self._pending_contacts.items())}
+
+    def add_pending_contact(self, public_key: str) -> bool:
+        """Approve only adverts we have already received from the verified handler."""
+        data = self._pending_contacts.get(public_key)
+        if data is None:
+            return False
+        self._process_advert_event(data, approved=True)
+        return self._peer_name_for_key(public_key) is not None
+
+    def _hold_contact(self, key: str, name: str, data: MeshEventDict) -> None:
+        # Bound untrusted key churn independently of the saved peer table.
+        self._pending_contacts.pop(key, None)
+        if len(self._pending_contacts) >= MAX_PENDING_CONTACTS:
+            del self._pending_contacts[next(iter(self._pending_contacts))]
+        self._pending_contacts[key] = {**data, "name": name}
+
+    def _make_room_for_peer(self) -> bool:
         """Keep the peer list bounded, like firmware's fixed contact table.
 
         Valid keys cost nothing to generate, so signed adverts from throwaway
@@ -781,7 +801,9 @@ class MeshcoreClient(MeshcoreService):
         a DM thread and logged-in repeaters are kept.
         """
         if len(self._peers) < MAX_PEERS:
-            return
+            return True
+        if not self._settings.replace_oldest_contact:
+            return False
         dm_peers = {c.peer_name for c in self._channels.values() if c.kind == "dm"}
         candidates = [
             (name, peer)
@@ -789,7 +811,7 @@ class MeshcoreClient(MeshcoreService):
             if not peer.is_favorite and name not in dm_peers and name not in self._repeater_sessions
         ]
         if not candidates:
-            return
+            return False
         name, peer = min(
             candidates,
             key=lambda item: item[1].last_advert_time or datetime.min.replace(tzinfo=UTC),
@@ -800,6 +822,7 @@ class MeshcoreClient(MeshcoreService):
             self._advert_timestamps.pop(peer.public_key, None)
             if self._connected:
                 self._session.contact_book.remove_key(peer.public_key)
+        return True
 
     def _rename_peer(self, old: str, new: str) -> None:
         """Move a peer and everything keyed by its name (contact, login session)
@@ -1002,7 +1025,7 @@ class MeshcoreClient(MeshcoreService):
         if event_type in (EventType.MESH_CHANNEL_MESSAGE_NEW, EventType.MESH_MESSAGE_NEW):
             self._process_message_event(data, event_type=event_type)
 
-    def _process_advert_event(self, data: MeshEventDict) -> None:
+    def _process_advert_event(self, data: MeshEventDict, *, approved: bool = False) -> None:
         """Process an advert event and update or create peer."""
         peer_name = (
             data.get("sender_name")
@@ -1025,19 +1048,8 @@ class MeshcoreClient(MeshcoreService):
 
         # Skip our own advert reflected back through a repeater.
         self_pubkey = self.get_self_public_key()
-        if self_pubkey and public_key and self_pubkey == public_key:
+        if self_pubkey and public_key and self_pubkey.lower() == public_key.lower():
             return
-
-        # Ignore replays: an advert is signed with its timestamp, so an old one
-        # replayed later still verifies, and would roll name/position/route back.
-        advert_ts = data.get("advert_timestamp")
-        if public_key and advert_ts is not None:
-            if advert_ts <= self._advert_timestamps.get(public_key, -1):
-                return
-            self._advert_timestamps[public_key] = advert_ts
-
-        if public_key:
-            peer_name = self._claim_name(public_key, peer_name)
 
         path_hops = data.get("path_hops") or hops_from_path(
             data.get("inbound_path"), data.get("path_len_encoded")
@@ -1069,8 +1081,39 @@ class MeshcoreClient(MeshcoreService):
 
         # Determine repeater status from advert_type (lower nibble of ADVERT flags byte).
         # ADV_TYPE_REPEATER = 2 per openhop_core.
-        advert_type = data.get("advert_type") or data.get("contact_type")
-        is_repeater = int(advert_type) == 2 if advert_type is not None else False
+        advert_type = int(data.get("advert_type") or data.get("contact_type") or 0)
+        is_repeater = advert_type == 2
+
+        # The signed timestamp protects both saved contacts and pending candidates.
+        advert_ts = data.get("advert_timestamp")
+        if public_key:
+            public_key = public_key.lower()
+            pending = self._pending_contacts.get(public_key)
+            if advert_ts is not None:
+                if advert_ts <= self._advert_timestamps.get(public_key, -1):
+                    return
+                if pending and advert_ts < (pending.get("advert_timestamp") or 0):
+                    return
+            # An existing key may rename itself even in manual mode. A new
+            # key claiming a saved name must still pass the admission policy.
+            if (
+                not approved
+                and not data.get("direct_route")
+                and not self._settings.should_auto_add(advert_type, len(path_hops))
+                and not self._peer_name_for_key(public_key)
+            ):
+                self._hold_contact(public_key, peer_name, data)
+                return
+            peer_name = self._claim_name(public_key, peer_name)
+        elif peer_name not in self._peers and not self._settings.should_auto_add(
+            advert_type, len(path_hops)
+        ):
+            return
+
+        if peer_name not in self._peers and not self._make_room_for_peer():
+            if public_key and not data.get("direct_route"):
+                self._hold_contact(public_key, peer_name, data)
+            return
 
         # Routes are not taken from adverts.  An advert's path lists the hops
         # from the advertiser to us, but a direct send consumes path[0] as the
@@ -1115,6 +1158,11 @@ class MeshcoreClient(MeshcoreService):
                 inbound_path=inbound_path,
                 path_len_encoded=path_len_encoded,
             )
+
+        if public_key:
+            self._pending_contacts.pop(public_key, None)
+            if advert_ts is not None:
+                self._advert_timestamps[public_key] = advert_ts
 
     def _update_existing_peer(
         self,
@@ -1170,7 +1218,6 @@ class MeshcoreClient(MeshcoreService):
         path_len_encoded: int | None = None,
     ) -> None:
         """Create a new peer from advert data."""
-        self._make_room_for_peer()
         peer = Peer(
             peer_id=peer_id or peer_name,
             display_name=peer_name,
@@ -1361,11 +1408,7 @@ class MeshcoreClient(MeshcoreService):
         self._settings_store.save_value(MAP_VIEW_KEY, encode_view(lat, lon, zoom))
 
     def get_device_location(self) -> tuple[float, float] | None:
-        """Where this device is, for this app's own display (the map).
-
-        Not gated by share_position: that setting decides what goes on air,
-        and send_advert() and the telemetry reply check it themselves.  The
-        map used to lose the fixed position whenever sharing was off."""
+        """The map may use position regardless of advert or telemetry permissions."""
         return self._resolve_position()
 
     def _on_radio_error(self, message: str) -> None:
@@ -1651,15 +1694,16 @@ class MeshcoreClient(MeshcoreService):
             self._repeater_password_store.delete_password(key)
 
     def _get_local_telemetry(self) -> dict:
-        """Provide local telemetry data for inbound requests.
-
-        The position goes out only when the user shares it (the same switch
-        adverts use); otherwise any node could ask where this device is.
-        """
-        pos = self._resolve_position() if self._settings.share_position else None
+        """Apply the live sensor permissions before sampling any location."""
+        settings = self._settings
+        if not settings.allow_telemetry:
+            return {"allow": False}
+        location = settings.telemetry_location
+        pos = self._resolve_position() if location in ("favorites", "all") else None
         return {
-            "allow": self._settings.allow_telemetry,
-            "favorites_only": self._settings.telemetry_favorites_only,
+            "allow": True,
+            "favorites_only": settings.telemetry_favorites_only,
+            "location_access": location,
             "lat": pos[0] if pos else None,
             "lon": pos[1] if pos else None,
             "voltage": self._read_battery_voltage(),

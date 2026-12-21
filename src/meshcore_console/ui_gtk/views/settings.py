@@ -23,6 +23,7 @@ from meshcore_console.meshcore.settings import (
     apply_preset,
 )
 from meshcore_console.ui_gtk.compat import choose_save_path
+from meshcore_console.ui_gtk.views.contact_settings import ContactSettings
 from meshcore_console.ui_gtk.widgets.qr_dialog import QrCodeDialog
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,8 @@ class SettingsView(Gtk.Box):
         right_col.append(self._build_map_panel())
         right_col.append(self._build_hardware_panel())
         right_col.append(self._build_logging_panel())
+        self._contacts = ContactSettings()
+        right_col.append(self._contacts)
         columns.append(right_col)
 
         # Actions bar at bottom
@@ -151,28 +154,33 @@ class SettingsView(Gtk.Box):
         grid.attach(self._grid_label("Longitude"), 0, 3, 1, 1)
         grid.attach(self._grid_entry("longitude", 10), 1, 3, 1, 1)
 
-        # Row 4: Share Position in Advert
-        grid.attach(self._grid_label("Share GPS Position"), 0, 4, 1, 1)
+        grid.attach(self._grid_label("Position in adverts"), 0, 4, 1, 1)
         grid.attach(self._grid_switch("share_position"), 1, 4, 1, 1)
 
-        # Row 5: Allow Telemetry
-        grid.attach(self._grid_label("Allow Telemetry"), 0, 5, 1, 1)
-        allow_telem_switch = self._grid_switch("allow_telemetry")
-        grid.attach(allow_telem_switch, 1, 5, 1, 1)
+        # As in companion firmware, base access gates every telemetry reply.
+        def audience(row: int, title: str, all_label: str) -> Gtk.ComboBoxText:
+            label = self._grid_label(title)
+            combo = Gtk.ComboBoxText()
+            combo.append("off", "Off")
+            combo.append("favorites", "Favorites only")
+            combo.append("all", all_label)
+            label.set_mnemonic_widget(combo)
+            grid.attach(label, 0, row, 1, 1)
+            grid.attach(combo, 1, row, 2, 1)
+            return combo
 
-        # Row 6: Favorites Only (sub-option of Allow Telemetry)
-        fav_label = self._grid_label("Favorites Only")
-        fav_switch = self._grid_switch("telemetry_favorites_only")
-        grid.attach(fav_label, 0, 6, 1, 1)
-        grid.attach(fav_switch, 1, 6, 1, 1)
-
-        def _sync_fav_sensitivity(*_args: object) -> None:
-            active = allow_telem_switch.get_active()
-            fav_label.set_sensitive(active)
-            fav_switch.set_sensitive(active)
-
-        allow_telem_switch.connect("notify::active", _sync_fav_sensitivity)
-        _sync_fav_sensitivity()
+        self._telemetry = audience(5, "Telemetry replies", "All contacts")
+        self._telemetry.set_tooltip_text(
+            "Allow requests for battery voltage and permitted location."
+        )
+        self._telemetry_location = audience(6, "Position in replies", "All reply recipients")
+        self._telemetry_location.set_tooltip_text(
+            "Include live GPS or the fixed position above. Only applies to allowed replies."
+        )
+        self._telemetry.connect(
+            "changed",
+            lambda combo: self._telemetry_location.set_sensitive(combo.get_active_id() != "off"),
+        )
 
         # Row 7: Autoconnect
         grid.attach(self._grid_label("Autoconnect"), 0, 7, 1, 1)
@@ -237,6 +245,8 @@ class SettingsView(Gtk.Box):
         return panel
 
     def _build_radio_panel(self) -> Gtk.Box:
+        from meshcore_console.ui_gtk.views.radio_tuning import RadioTuningPanel
+
         panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         panel.add_css_class("panel-card")
 
@@ -317,6 +327,8 @@ class SettingsView(Gtk.Box):
         grid.attach(region_entry, 1, 8, 2, 1)
 
         panel.append(grid)
+        self._tuning = RadioTuningPanel()
+        panel.append(self._tuning)
         return panel
 
     def _build_hardware_panel(self) -> Gtk.Box:
@@ -668,11 +680,13 @@ class SettingsView(Gtk.Box):
         self._set_entry_float("latitude", settings.latitude)
         self._set_entry_float("longitude", settings.longitude)
         self._set_switch("share_position", settings.share_position)
-        self._set_switch("allow_telemetry", settings.allow_telemetry)
+        mode = "favorites" if settings.telemetry_favorites_only else "all"
+        self._telemetry.set_active_id(mode if settings.allow_telemetry else "off")
+        if not self._telemetry_location.set_active_id(settings.telemetry_location):
+            self._telemetry_location.set_active_id("off")
         self._set_switch("online_map_tiles", settings.online_map_tiles)
         self._cache_size.set_value(settings.render_cache_mib)
         self._set_entry("protomaps_api_key", settings.protomaps_api_key)
-        self._set_switch("telemetry_favorites_only", settings.telemetry_favorites_only)
         self._set_switch("autoconnect", settings.autoconnect)
         self._set_entry("gps_device", settings.gps_device)
 
@@ -692,6 +706,7 @@ class SettingsView(Gtk.Box):
 
         self._path_hash_combo.set_active_id(str(settings.path_hash_mode))
         self._set_entry("flood_region", settings.flood_region)
+        self._tuning.load(settings)
 
         # Hardware
         self._hw_preset.set_active_id(settings.hardware_preset)
@@ -716,6 +731,7 @@ class SettingsView(Gtk.Box):
         # Logging
         self._log_level_combo.set_active_id(settings.log_level)
         self._set_switch("show_radio_error_toasts", settings.show_radio_error_toasts)
+        self._contacts.load(settings)
 
     def _collect_settings(self, allow_partial: bool = False) -> MeshcoreSettings:
         current = self._service.get_settings()
@@ -726,12 +742,14 @@ class SettingsView(Gtk.Box):
         out.latitude = self._parse_coordinate("latitude", 90.0, allow_partial, current.latitude)
         out.longitude = self._parse_coordinate("longitude", 180.0, allow_partial, current.longitude)
         out.share_position = self._switches["share_position"].get_active()
-        out.allow_telemetry = self._switches["allow_telemetry"].get_active()
+        mode = self._telemetry.get_active_id()
+        out.allow_telemetry = mode in ("favorites", "all")
+        out.telemetry_favorites_only = mode == "favorites"
+        out.telemetry_location = self._telemetry_location.get_active_id() or "off"
         self._cache_size.update()
         out.render_cache_mib = self._cache_size.get_value_as_int()
         out.protomaps_api_key = self._entries["protomaps_api_key"].get_text().strip()
         out.online_map_tiles = self._switches["online_map_tiles"].get_active()
-        out.telemetry_favorites_only = self._switches["telemetry_favorites_only"].get_active()
         out.autoconnect = self._switches["autoconnect"].get_active()
         out.gps_device = self._entries["gps_device"].get_text().strip()
 
@@ -744,6 +762,7 @@ class SettingsView(Gtk.Box):
         if bw is not None:
             out.bandwidth = int(bw * 1_000)
 
+        self._tuning.collect(out, allow_partial=allow_partial)
         path_hash_id = self._path_hash_combo.get_active_id()
         out.path_hash_mode = int(path_hash_id) if path_hash_id else 0
 
@@ -782,6 +801,7 @@ class SettingsView(Gtk.Box):
         # Logging
         out.log_level = self._log_level_combo.get_active_id() or "INFO"
         out.show_radio_error_toasts = self._switches["show_radio_error_toasts"].get_active()
+        self._contacts.collect(out)
 
         return out
 
