@@ -923,7 +923,8 @@ class MessagesView(Gtk.Box):
         current = self._service.get_channel_region_scope(channel_id) or ""
         dialog = build_alert_dialog(
             self.get_root(),
-            f"Region scope for {display_name}",
+            "Region scope",
+            f"{display_name}\n\n"
             "Repeaters that filter by region only forward messages with a "
             "matching scope. Leave empty to use the default scope from Settings.",
         )
