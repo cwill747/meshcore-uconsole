@@ -748,7 +748,8 @@ class AnalyzerView(Gtk.Box):
         line.append(sig_label)
 
         row.set_child(line)
-        attach_context_menu(row, lambda: self._packet_actions(row, packet))
+        row_ref = row.weak_ref()
+        attach_context_menu(row, lambda: self._packet_actions(row_ref(), packet))
         return row
 
     def _refresh_stream(self) -> None:

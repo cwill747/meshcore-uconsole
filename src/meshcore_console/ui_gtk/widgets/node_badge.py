@@ -87,8 +87,6 @@ class NodeBadge(Gtk.Box):
         left_click.connect("released", self._on_left_click)
         self.add_controller(left_click)
 
-        self.connect("destroy", self._on_destroy)
-
         # Keyboard: Tab reaches the badge, Enter/Space opens its details and
         # Shift+Enter goes to the peer (the right-click action).  The name was
         # otherwise only in a hover tooltip or a click popover.
@@ -104,26 +102,29 @@ class NodeBadge(Gtk.Box):
             right_click.connect("released", self._on_right_click)
             self.add_controller(right_click)
 
-    def _on_destroy(self, _widget: Gtk.Widget) -> None:
+    def do_unroot(self) -> None:
         if self._popover is not None:
             self._popover.unparent()
             self._popover = None
+        Gtk.Box.do_unroot(self)
 
-    def _on_left_click(
-        self, gesture: Gtk.GestureClick, _n_press: int, _x: float, _y: float
-    ) -> None:
+    @staticmethod
+    def _on_left_click(gesture: Gtk.GestureClick, _n_press: int, _x: float, _y: float) -> None:
+        badge = gesture.get_widget()
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        self._toggle_popover()
+        badge._toggle_popover()
 
+    @staticmethod
     def _on_key_pressed(
-        self, _ctrl: Gtk.EventControllerKey, keyval: int, _code: int, state: Gdk.ModifierType
+        ctrl: Gtk.EventControllerKey, keyval: int, _code: int, state: Gdk.ModifierType
     ) -> bool:
+        badge = ctrl.get_widget()
         if keyval not in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
             return False
-        if state & Gdk.ModifierType.SHIFT_MASK and self._peer is not None:
-            self._navigate_to_peer()
+        if state & Gdk.ModifierType.SHIFT_MASK and badge._peer is not None:
+            badge._navigate_to_peer()
         else:
-            self._toggle_popover()
+            badge._toggle_popover()
         return True
 
     def _toggle_popover(self) -> None:
@@ -140,13 +141,13 @@ class NodeBadge(Gtk.Box):
         self.grab_focus()
         self._popover.popup()
 
-    def _on_right_click(
-        self, gesture: Gtk.GestureClick, _n_press: int, _x: float, _y: float
-    ) -> None:
+    @staticmethod
+    def _on_right_click(gesture: Gtk.GestureClick, _n_press: int, _x: float, _y: float) -> None:
+        badge = gesture.get_widget()
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        if self._popover is not None and self._popover.get_visible():
-            self._popover.popdown()
-        self._navigate_to_peer()
+        if badge._popover is not None and badge._popover.get_visible():
+            badge._popover.popdown()
+        badge._navigate_to_peer()
 
     def _navigate_to_peer(self) -> None:
         """Navigate to the Peers tab with this peer selected."""
