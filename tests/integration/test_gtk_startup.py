@@ -89,3 +89,41 @@ def test_first_visit_and_gps_before_map(monkeypatch):
         assert poll.call_count == 2
     finally:
         window.destroy()
+
+
+def test_preload_keeps_selection_and_unread_state(monkeypatch):
+    Adw.init()
+    service = MockMeshcoreClient()
+    read = Mock()
+    monkeypatch.setattr(service, "mark_channel_read", read)
+    monkeypatch.setattr(MainWindow, "_autoconnect", lambda self: False)
+    window = MainWindow(application=None, service=service)
+    try:
+        drain()
+        stack = window._stack
+        # A user opening a tab before the first frame takes priority.
+        window.navigate_to("settings")
+        settings = stack.get_visible_child()
+        window.present()
+        loop = GLib.MainLoop()
+        deadline = GLib.get_monotonic_time() + 5_000_000
+
+        def wait_for_pages():
+            if stack.get_child_by_name("map") is None and GLib.get_monotonic_time() < deadline:
+                return True
+            loop.quit()
+            return False
+
+        GLib.timeout_add(10, wait_for_pages)
+        loop.run()
+        assert stack.get_visible_child() is settings
+        assert stack.get_pages().get_n_items() == 6
+        for name in ("analyzer", "messages", "peers", "admin", "settings", "map"):
+            assert stack.get_child_by_name(name) is not None
+        read.assert_not_called()
+        messages = stack.get_child_by_name("messages")
+        window.navigate_to("messages")
+        assert stack.get_visible_child() is messages
+        read.assert_called_with(messages._selected_channel_id)
+    finally:
+        window.destroy()

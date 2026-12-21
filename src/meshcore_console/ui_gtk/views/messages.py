@@ -301,6 +301,8 @@ class MessagesView(Gtk.Box):
         self._send_status.set_margin_bottom(4)
         self._chat_panel.append(self._send_status)
 
+        self._pending_read = False
+        self.connect("map", self._on_thread_visible)
         self._reload_channels()
         self._refresh_compose_state()
         self._event_store.connect("events-available", lambda _store: self._poll_messages())
@@ -332,9 +334,7 @@ class MessagesView(Gtk.Box):
                     )
                 self._last_message_id = new_messages[-1].message_id
                 if self._is_at_bottom:
-                    # the view follows once the new bubbles are laid out
-                    # (_on_scroll_extent_changed)
-                    self._service.mark_channel_read(self._selected_channel_id)
+                    self._mark_read_when_visible()
             for channel in self._service.list_channels():
                 self._update_channel_unread_display(channel.channel_id, channel.unread_count)
         self._refresh_compose_state()
@@ -798,8 +798,19 @@ class MessagesView(Gtk.Box):
         self._selected_channel_id = channel_id
         self._update_thread_title(channel_id)
         self._reload_messages()
-        self._service.mark_channel_read(channel_id)
-        self._update_channel_unread_display(channel_id, 0)
+        self._mark_read_when_visible()
+
+    def _on_thread_visible(self, _view: Gtk.Widget) -> None:
+        if self._pending_read:
+            self._mark_read_when_visible()
+
+    def _mark_read_when_visible(self) -> None:
+        # Preloading a hidden tab must not clear unread counts.
+        self._pending_read = not self.get_mapped()
+        if self._pending_read:
+            return
+        self._service.mark_channel_read(self._selected_channel_id)
+        self._update_channel_unread_display(self._selected_channel_id, 0)
 
     def _update_channel_unread_display(self, channel_id: str, count: int) -> None:
         """Update the unread label in the sidebar without rebuilding the channel list."""

@@ -126,7 +126,24 @@ class MainWindow(Adw.ApplicationWindow):
         if self._service.get_settings().autoconnect:
             GLib.idle_add(self._autoconnect)
 
+        self._stack.add_tick_callback(self._queue_secondary_pages)
         return False  # Don't repeat idle callback
+
+    def _queue_secondary_pages(self, stack: Gtk.Stack, _clock: Gdk.FrameClock) -> bool:
+        """Start after the first frame. Give input and redraws priority between tabs."""
+        pending = iter(("messages", "peers", "admin", "settings", "map"))
+
+        def build_next() -> bool:
+            if self._shutting_down or stack.get_root() is None:
+                return False
+            for name in pending:
+                if stack.get_child_by_name(name) is None:
+                    stack.add_named(self._create_page(name), name)
+                    return True
+            return False
+
+        GLib.idle_add(build_next, priority=GLib.PRIORITY_LOW)
+        return False
 
     def _build_header_bar(self) -> Adw.HeaderBar:
         header_bar = Adw.HeaderBar.new()
@@ -259,7 +276,7 @@ class MainWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
 
     def _create_page(self, name: str) -> Gtk.Widget:
-        """Build each secondary tab on first use, using current service state."""
+        """Build a secondary tab during idle time or when requested first."""
         if name == "peers":
             from meshcore_console.ui_gtk.views.peers import PeersView
 
