@@ -34,14 +34,14 @@ def _client(tmp_path, monkeypatch, **settings):
 
 
 def test_no_position_unless_shared(tmp_path, monkeypatch) -> None:
-    client = _client(tmp_path, monkeypatch, allow_telemetry=True, share_position=False)
+    client = _client(tmp_path, monkeypatch, allow_telemetry=True, share_position=True)
     data = client._get_local_telemetry()
     assert data["allow"] is True
     assert data["lat"] is None and data["lon"] is None
 
 
 def test_position_when_shared(tmp_path, monkeypatch) -> None:
-    client = _client(tmp_path, monkeypatch, allow_telemetry=True, share_position=True)
+    client = _client(tmp_path, monkeypatch, allow_telemetry=True, telemetry_location="all")
     data = client._get_local_telemetry()
     assert (data["lat"], data["lon"]) == (52.516389, 13.377778)
 

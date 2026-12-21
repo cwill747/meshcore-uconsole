@@ -30,7 +30,22 @@ class SettingsStore:
                     logger.warning(
                         "settings: ignoring invalid %s=%r, using the default", field.name, raw
                     )
-        return MeshcoreSettings(**defaults)
+        settings = MeshcoreSettings(**defaults)
+        # A malformed "favorites only" flag must never become "all contacts".
+        favorites = stored.get("telemetry_favorites_only")
+        if favorites is not None and favorites not in {"True", "False", "true", "false", "1", "0"}:
+            settings.allow_telemetry = False
+        # Before independent controls, adverts and telemetry shared one GPS
+        # switch. Freeze the old audience on upgrade so toggling adverts
+        # later cannot grant new telemetry access.
+        if "telemetry_location" not in stored:
+            if settings.allow_telemetry and settings.share_position and favorites is not None:
+                settings.telemetry_location = (
+                    "favorites" if settings.telemetry_favorites_only else "all"
+                )
+        elif settings.telemetry_location not in ("off", "favorites", "all"):
+            settings.telemetry_location = "off"
+        return settings
 
     def load_value(self, key: str) -> str | None:
         """App state kept beside the settings under its own key (not a
