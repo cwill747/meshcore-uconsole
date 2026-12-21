@@ -77,12 +77,9 @@ class RadioTuning:
 
     def configure_dispatcher(self, dispatcher: DispatcherProtocol) -> None:
         if self.multi_acks:
-            from openhop_core import __version__
-
             dispatcher.text_message_handler.set_multi_acks(1)
-            # 1.1.4 added a second setting for forwarded ACK regeneration.
-            if __version__ != "1.1.3":
-                dispatcher.set_multi_acks(1)
+            # Forwarded ACK regeneration has a separate setting.
+            dispatcher.set_multi_acks(1)
         if self.rx_delay_base:
             dispatcher.rx_delay_base = self.rx_delay_base
         if self.client_repeat:

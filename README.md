@@ -144,7 +144,7 @@ the app to apply changes. The CLI reads these settings on its next run.
   1%. Check local operating limits before enabling forwarding.
 
 The SX1262 wrapper always checks channel activity before transmission.
-openhop-core 1.1.3 has no independent interference threshold, periodic AGC
+The openhop-core 1.1.4 SX1262 wrapper has no independent interference threshold, periodic AGC
 reset or adjustable flood/direct retransmit delay factors.
 
 ### CLI Commands

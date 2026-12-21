@@ -3,7 +3,7 @@
 from unittest.mock import Mock
 
 import pytest
-from openhop_core import __version__, LocalIdentity, MeshNode
+from openhop_core import LocalIdentity, MeshNode
 
 from meshcore_console.meshcore.config import runtime_config_from_settings
 from meshcore_console.meshcore.db import open_db
@@ -48,8 +48,7 @@ def test_tuning_round_trip_and_apply(tmp_path, monkeypatch):
     dispatcher = node.dispatcher
     tuning.configure_dispatcher(dispatcher)
     assert dispatcher.text_message_handler.multi_acks == 1
-    if __version__ != "1.1.3":
-        assert dispatcher.multi_acks == 1
+    assert dispatcher.multi_acks == 1
     assert dispatcher.rx_delay_base == 2.5
     assert dispatcher._client_repeat_enabled
     assert dispatcher._duty_cycle() == pytest.approx(0.1)
