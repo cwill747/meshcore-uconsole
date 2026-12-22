@@ -161,6 +161,8 @@ class MainWindow(Adw.ApplicationWindow):
         ]:
             btn = Gtk.ToggleButton.new_with_label(label)
             btn.add_css_class("nav-button")
+            if self._nav_buttons:
+                btn.set_group(self._nav_buttons["analyzer"])
             btn.connect("toggled", self._on_nav_button_toggled, page_name)
             self._nav_buttons[page_name] = btn
             header_bar.pack_start(btn)
@@ -353,17 +355,17 @@ class MainWindow(Adw.ApplicationWindow):
         *then* should be a ``(method_name, arg)`` tuple — e.g.
         ``("select_peer", peer_id)`` — or ``None`` to just switch pages.
         """
-        # Update the nav buttons first. Deactivating the last active button
-        # makes _on_nav_button_toggled switch it back on, which switches the
-        # page with it, so a page change before this one gets undone (#85).
+        # Let GTK change the group selection once. Settings has a separate
+        # button, so no tab should stay highlighted while it is visible.
         if page_name == "settings":
-            for btn in self._nav_buttons.values():
-                btn.set_active(False)
-        elif page_name in self._nav_buttons:
-            for name, btn in self._nav_buttons.items():
-                btn.set_active(name == page_name)
-        self._switch_to_page(page_name)
-        self._focus_current_view()
+            for button in self._nav_buttons.values():
+                button.set_active(False)
+            self._switch_to_page(page_name)
+            self._focus_current_view()
+        elif self._nav_buttons[page_name].get_active():
+            self._focus_current_view()
+        else:
+            self._nav_buttons[page_name].set_active(True)
         # Call target method if requested
         if then is not None:
             method_name, arg = then
@@ -374,25 +376,12 @@ class MainWindow(Adw.ApplicationWindow):
                     fn(arg)
 
     def _on_nav_button_toggled(self, button: Gtk.ToggleButton, page_name: str) -> None:
-        logger.debug("UI: nav button toggled page=%s active=%s", page_name, button.get_active())
         if button.get_active():
-            # Deactivate other nav buttons
-            for name, btn in self._nav_buttons.items():
-                if name != page_name:
-                    btn.set_active(False)
             self._switch_to_page(page_name)
             self._focus_current_view()
-        elif all(not btn.get_active() for btn in self._nav_buttons.values()):
-            # Don't allow all buttons to be deactivated
-            button.set_active(True)
 
     def _on_settings_clicked(self, _button: Gtk.Button) -> None:
-        logger.debug("UI: settings button clicked")
-        # Deactivate all nav buttons when showing settings
-        for btn in self._nav_buttons.values():
-            btn.set_active(False)
-        self._switch_to_page("settings")
-        self._focus_current_view()
+        self.navigate_to("settings")
 
     def _on_discover(self, _button: Gtk.Button, popover: Gtk.Popover) -> None:
         logger.debug("UI: discover button clicked")
@@ -877,15 +866,7 @@ class MainWindow(Adw.ApplicationWindow):
             return False
 
         logger.debug("UI: keyboard shortcut Ctrl+%s → %s", keyval - Gdk.KEY_0, page)
-        self._switch_to_page(page)
-        # Update nav button states
-        if page == "settings":
-            for btn in self._nav_buttons.values():
-                btn.set_active(False)
-        elif page in self._nav_buttons:
-            for name, btn in self._nav_buttons.items():
-                btn.set_active(name == page)
-        self._focus_current_view()
+        self.navigate_to(page)
         return True
 
     def _focus_current_view(self) -> None:
