@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## v1.16.1 (2026-12-21)
+
+### Performance
+
+- Show the Analyzer sooner on launch by skipping the initial fade and loading radio support when connecting (#145).
+- Reuse packet rows during searches and traffic bursts. Update only changed channel badges and map markers (#145).
+
 ## v1.16.0 (2026-12-21)
 
 ### Added
