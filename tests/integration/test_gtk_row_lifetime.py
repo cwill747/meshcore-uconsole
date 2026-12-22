@@ -60,3 +60,31 @@ def test_select_channel_builds_thread_once(monkeypatch):
     view.select_channel("public")
     history.assert_called_once_with("public", limit=100)
     peers.assert_called_once()
+
+
+def test_peer_refresh_reuses_unchanged_rows_and_moves_changed_peers(monkeypatch):
+    Adw.init()
+    service = MockMeshcoreClient()
+    alice, bob = Peer("a", "Alice"), Peer("b", "Bob")
+    peers = [alice, bob]
+    monkeypatch.setattr(service, "list_peers", lambda: peers)
+    view = PeersView(service, UiEventStore(service), Layout(1264))
+    contacts = view._contacts_list
+    network = view._network_list
+    first = contacts.get_row_at_index(0)
+    bob.is_favorite = True
+    view._poll_peers()
+    assert contacts.get_row_at_index(0).peer is bob
+    assert contacts.get_row_at_index(1) is first
+
+    bob.is_repeater = True
+    view._poll_peers()
+    assert contacts.get_row_at_index(0) is first
+    assert contacts.get_row_at_index(1) is None
+    assert network.get_row_at_index(0).peer is bob
+
+    peers.clear()
+    view._poll_peers()
+    for box in (contacts, network):
+        assert not box.get_row_at_index(0).get_selectable()
+        assert box.get_row_at_index(1) is None
