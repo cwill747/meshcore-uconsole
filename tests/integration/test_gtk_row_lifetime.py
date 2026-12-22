@@ -37,3 +37,26 @@ def test_advert_releases_previous_peer_row_and_badge(monkeypatch):
     assert old_row() is None
     assert old_badge() is None
     assert view._contacts_list.get_row_at_index(0).peer is peer
+
+
+def test_select_channel_builds_thread_once(monkeypatch):
+    from unittest.mock import Mock
+
+    from meshcore_console.core.models import Message
+    from meshcore_console.ui_gtk.views.messages import MessagesView
+
+    Adw.init()
+    service = MockMeshcoreClient()
+    messages = [Message(str(i), "Ada", "Hello") for i in range(5)]
+    history = Mock(return_value=messages)
+    peers = Mock(return_value=[])
+    monkeypatch.setattr(service, "list_messages_for_channel", history)
+    monkeypatch.setattr(service, "list_peers", peers)
+    view = MessagesView(service, UiEventStore(service), Layout(1264))
+    history.assert_called_once()
+    peers.assert_called_once()
+    history.reset_mock()
+    peers.reset_mock()
+    view.select_channel("public")
+    history.assert_called_once_with("public", limit=100)
+    peers.assert_called_once()

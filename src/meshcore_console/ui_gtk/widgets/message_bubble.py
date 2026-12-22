@@ -10,7 +10,7 @@ gi.require_version("Gtk", "4.0")
 
 from gi.repository import Gtk, Pango
 
-from meshcore_console.core.models import Message
+from meshcore_console.core.models import Message, Peer
 from meshcore_console.core.time import to_local
 from meshcore_console.ui_gtk.helpers import navigate
 from meshcore_console.ui_gtk.widgets.mention import parse_mentions
@@ -37,13 +37,17 @@ class MessageBubble(Gtk.Box):
         message: Message,
         service: MeshcoreService,
         on_clicked: Callable[[Gtk.Button, Message], None],
+        *,
+        peers: list[Peer] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.set_margin_top(2)
         self.set_margin_bottom(2)
 
         # Sender badge
-        badge = self._make_sender_badge(message, service)
+        if peers is None:
+            peers = service.list_peers()
+        badge = self._make_sender_badge(message, service, peers)
         badge.set_valign(Gtk.Align.END)
 
         # Create the bubble button
@@ -78,7 +82,6 @@ class MessageBubble(Gtk.Box):
         content.set_margin_bottom(6)
 
         # Message body (with @mention markup)
-        peers = service.list_peers()
         markup = parse_mentions(message.body, peers)
         body_label = Gtk.Label()
         body_label.set_markup(markup)
@@ -111,16 +114,19 @@ class MessageBubble(Gtk.Box):
         bubble.set_child(content)
         bubble.connect("clicked", on_clicked, message)
 
-    def _on_mention_clicked(self, label: Gtk.Label, uri: str) -> bool:
+    @staticmethod
+    def _on_mention_clicked(label: Gtk.Label, uri: str) -> bool:
         """Handle clicks on @mention links — navigate to the peer."""
         if not uri.startswith("mention:"):
             return False
         peer_id = uri[len("mention:") :]
-        navigate(self, "peers", ("select_peer", peer_id))
+        navigate(label, "peers", ("select_peer", peer_id))
         return True  # Prevent default link handler
 
     @staticmethod
-    def _make_sender_badge(message: Message, service: MeshcoreService) -> NodeBadge:
+    def _make_sender_badge(
+        message: Message, service: MeshcoreService, peers: list[Peer]
+    ) -> NodeBadge:
         """Create a NodeBadge for the message sender."""
         from meshcore_console.ui_gtk.widgets.node_badge import find_peer_for_hop
 
@@ -129,7 +135,6 @@ class MessageBubble(Gtk.Box):
             prefix = (self_key or "")[:2].upper() or "Me"
             return NodeBadge(prefix, "You", style=STYLE_SELF)
 
-        peers = service.list_peers()
         sender_peer = find_peer_for_hop(peers, message.sender_id)
         if sender_peer and sender_peer.public_key:
             prefix = sender_peer.public_key[:2].upper()
