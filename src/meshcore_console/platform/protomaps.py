@@ -13,8 +13,6 @@ from pathlib import Path
 from threading import Lock
 from urllib.request import Request, urlopen
 
-import mapbox_vector_tile
-from PIL import Image, ImageDraw, ImageFont
 from pmtiles.reader import MmapSource, Reader
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
 from pmtiles.writer import Writer
@@ -195,6 +193,11 @@ def render_tile(data):
 
 
 def _draw_tile(data):
+    # Load the vector decoder and its geometry stack on the tile worker.
+    # Cached PNGs and raster-only maps never need them.
+    import mapbox_vector_tile
+    from PIL import Image, ImageDraw, ImageFont
+
     layers = mapbox_vector_tile.decode(data, default_options={"y_coord_down": True})
     image = Image.new("RGB", (256, 256), "#eee9da")
     draw = ImageDraw.Draw(image)

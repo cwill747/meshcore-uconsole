@@ -9,6 +9,7 @@ import gi
 
 if TYPE_CHECKING:
     from meshcore_console.ui_gtk.views.settings import SettingsView
+    from meshcore_console.ui_gtk.views.map import MapView
 
 logger = logging.getLogger(__name__)
 
@@ -74,16 +75,11 @@ class MainWindow(Adw.ApplicationWindow):
     def _build_main_ui(self) -> bool:
         from meshcore_console.ui_gtk.layout import Layout
         from meshcore_console.ui_gtk.views.analyzer import AnalyzerView
-        from meshcore_console.ui_gtk.views.map import MapView
-        from meshcore_console.ui_gtk.views.messages import MessagesView
-        from meshcore_console.ui_gtk.views.peers import PeersView
-        from meshcore_console.ui_gtk.views.admin import AdminView
-        from meshcore_console.ui_gtk.views.settings import SettingsView
 
         header_bar = self._build_header_bar()
 
         # Compute proportional layout from target screen width
-        layout = Layout(content_width=self._target_width - 16)
+        self._layout = Layout(content_width=self._target_width - 16)
 
         # Stack with views (no sidebar)
         self._stack = Gtk.Stack.new()
@@ -94,13 +90,9 @@ class MainWindow(Adw.ApplicationWindow):
         # uConsole's logical screen is 1024x576.
         self._stack.set_hhomogeneous(False)
         self._stack.set_vhomogeneous(False)
-        self._stack.add_named(AnalyzerView(self._service, self._event_store, layout), "analyzer")
-        self._stack.add_named(PeersView(self._service, self._event_store, layout), "peers")
-        self._stack.add_named(MessagesView(self._service, self._event_store, layout), "messages")
-        self._stack.add_named(MapView(self._service, self._event_store, layout), "map")
-        self._stack.add_named(AdminView(self._service, self._event_store, layout), "admin")
-        self._stack.add_named(SettingsView(self._service), "settings")
-        self._stack.set_visible_child_name("analyzer")
+        self._stack.add_named(
+            AnalyzerView(self._service, self._event_store, self._layout), "analyzer"
+        )
 
         # Now safe to set nav button active (after _stack exists)
         self._nav_buttons["analyzer"].set_active(True)
@@ -126,13 +118,32 @@ class MainWindow(Adw.ApplicationWindow):
         self._event_cursor = 0
         self._event_store.connect("events-available", self._on_events_available)
         GLib.timeout_add_seconds(30, self._safety_net_pump)
+        self._shown_gps_errors: set[str] = set()
+        GLib.timeout_add(2000, self._poll_gps)
         GLib.idle_add(self._wire_surface_debug)
         if self._geom_debug:
             GLib.timeout_add(600, self._debug_geometry_tick)
         if self._service.get_settings().autoconnect:
             GLib.idle_add(self._autoconnect)
 
+        self._stack.add_tick_callback(self._queue_secondary_pages)
         return False  # Don't repeat idle callback
+
+    def _queue_secondary_pages(self, stack: Gtk.Stack, _clock: Gdk.FrameClock) -> bool:
+        """Start after the first frame. Give input and redraws priority between tabs."""
+        pending = iter(("messages", "peers", "admin", "settings", "map"))
+
+        def build_next() -> bool:
+            if self._shutting_down or stack.get_root() is None:
+                return False
+            for name in pending:
+                if stack.get_child_by_name(name) is None:
+                    stack.add_named(self._create_page(name), name)
+                    return True
+            return False
+
+        GLib.idle_add(build_next, priority=GLib.PRIORITY_LOW)
+        return False
 
     def _build_header_bar(self) -> Adw.HeaderBar:
         header_bar = Adw.HeaderBar.new()
@@ -264,11 +275,51 @@ class MainWindow(Adw.ApplicationWindow):
     # Navigation
     # ------------------------------------------------------------------
 
+    def _create_page(self, name: str) -> Gtk.Widget:
+        """Build a secondary tab during idle time or when requested first."""
+        if name == "peers":
+            from meshcore_console.ui_gtk.views.peers import PeersView
+
+            return PeersView(self._service, self._event_store, self._layout)
+        if name == "messages":
+            from meshcore_console.ui_gtk.views.messages import MessagesView
+
+            return MessagesView(self._service, self._event_store, self._layout)
+        if name == "map":
+            from meshcore_console.ui_gtk.views.map import MapView
+
+            return MapView(self._service, self._event_store, self._layout)
+        if name == "admin":
+            from meshcore_console.ui_gtk.views.admin import AdminView
+
+            return AdminView(self._service, self._event_store, self._layout)
+        if name == "settings":
+            from meshcore_console.ui_gtk.views.settings import SettingsView
+
+            return SettingsView(self._service)
+        raise ValueError(f"Unknown page: {name}")
+
+    def _poll_gps(self) -> bool:
+        """Keep GPS available for adverts even before the map opens."""
+        self._service.poll_gps()
+        error = self._service.get_gps_error()
+        if error and error not in self._shown_gps_errors:
+            self._shown_gps_errors.add(error)
+            logger.warning("GPS error: %s", error)
+            self._toast_overlay.add_toast(new_toast(f"GPS: {error}"))
+        view = self._stack.get_child_by_name("map")
+        if view is not None:
+            cast("MapView", view).refresh_gps()
+        return True
+
     def _switch_to_page(self, page_name: str) -> None:
         """Switch the stack to *page_name*, skipping crossfade when a
         transition is already in-flight to avoid a GTK4 freeze-count
         underflow (``gdk_surface_thaw_updates`` assertion).
         """
+        if self._stack.get_child_by_name(page_name) is None:
+            self._stack.add_named(self._create_page(page_name), page_name)
+
         # Dismiss any active popover on the current view to avoid
         # surface freeze-count conflicts with the stack crossfade.
         focus = self.get_focus()

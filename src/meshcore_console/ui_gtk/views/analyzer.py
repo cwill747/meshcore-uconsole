@@ -239,8 +239,10 @@ class AnalyzerView(Gtk.Box):
 
         self._event_store.connect("events-available", lambda _store: self._poll_events())
         # Load stored packets from persistent storage
+        self._history_source = 0
         self._load_stored_packets()
-        self._refresh_all()
+        self._refresh_stream(startup=True)
+        self._refresh_details()
 
     def _load_stored_packets(self) -> None:
         """Load packets from persistent storage on startup."""
@@ -618,6 +620,11 @@ class AnalyzerView(Gtk.Box):
 
     def _append_new_rows(self, new_records: list[PacketRecord]) -> None:
         """Incrementally prepend new rows to the stream ListBox."""
+        if self._history_source:
+            # The deque already includes the new arrivals. Rebuild once so
+            # the remaining history cannot append stale rows past the limit.
+            self._refresh_all()
+            return
         # Filter new records that match the current filter and dedupe.
         # For dedupe: keep the first of each hash within the new batch, and
         # suppress any whose hash already existed in the deque before this batch.
@@ -752,23 +759,36 @@ class AnalyzerView(Gtk.Box):
         attach_context_menu(row, lambda: self._packet_actions(row_ref(), packet))
         return row
 
-    def _refresh_stream(self) -> None:
-        """Full rebuild of stream rows. Used for filter changes and initial load."""
-        packets = self._filtered_packets()
+    def _refresh_stream(self, *, startup: bool = False) -> None:
+        """Cancel unfinished history on a new filter, search, or stream rebuild."""
+        if self._history_source:
+            GLib.source_remove(self._history_source)
+            self._history_source = 0
+        packets = self._filtered_packets()[:180]
         clear_listbox(self._stream)
 
+        # All records are searchable immediately. Only build the first
+        # screen of widgets before the first frame and radio autoconnect.
         today = GLib.DateTime.new_now_local().format("%Y-%m-%d")
-        prev_date: str | None = None
-        for idx, packet in enumerate(packets[:180]):
-            # Insert a date header at day-change boundaries and before the
-            # first packet when it's not from today (so the viewer knows
-            # they're looking at historical data).
-            if packet.date != prev_date and not (prev_date is None and packet.date == today):
-                self._stream.append(DaySeparator(packet.date))
-            prev_date = packet.date
+        index = 0
 
-            row = self._build_stream_row(packet)
-            self._stream.append(row)
+        def append_batch() -> bool:
+            nonlocal index
+            end = min(index + 24, len(packets)) if startup else len(packets)
+            while index < end:
+                packet = packets[index]
+                previous = packets[index - 1].date if index else today
+                if packet.date != previous:
+                    self._stream.append(DaySeparator(packet.date))
+                self._stream.append(self._build_stream_row(packet))
+                index += 1
+            if index == len(packets):
+                self._history_source = 0
+                return False
+            return True
+
+        if append_batch():
+            self._history_source = GLib.idle_add(append_batch, priority=GLib.PRIORITY_LOW)
 
         if self._selected_packet is None:
             self._stream.unselect_all()

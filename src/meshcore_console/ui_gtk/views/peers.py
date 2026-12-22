@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import date
 from typing import TYPE_CHECKING
 
 import gi
@@ -16,7 +17,7 @@ from meshcore_console.core.models import Peer
 from meshcore_console.core.radio import format_rssi, format_snr
 from meshcore_console.core.search import peer_matches
 from meshcore_console.core.services import MeshcoreService
-from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
+from meshcore_console.ui_gtk.helpers import clear_children, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.node_actions import node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
@@ -57,7 +58,7 @@ class PeersView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self._service = service
         self._event_store = event_store
-        self._last_peer_snapshot: str = ""
+        self._last_peer_snapshot: dict[int, tuple] = {}
         self._selected_peer: Peer | None = None
         self._refreshing = False
         self._peer_telemetry: dict[str, dict] = {}
@@ -253,14 +254,25 @@ class PeersView(Gtk.Box):
             row.grab_focus()
 
     @staticmethod
-    def _peer_snapshot(peers: list[Peer]) -> str:
-        """Compute a snapshot string to detect peer data changes."""
-        parts = []
-        for p in peers:
-            parts.append(
-                f"{p.display_name}:{p.last_advert_time}:{p.signal_quality}:{p.rssi}:{p.snr}:{p.is_favorite}"
+    def _peer_snapshot(peers: list[Peer]) -> dict[int, tuple]:
+        # Rows and their menu callbacks hold the Peer object. Replace a row
+        # when the object changes or when its displayed values change in place.
+        today = date.today()
+        return {
+            id(p): (
+                p.peer_id,
+                today,
+                p.display_name,
+                p.public_key,
+                p.is_repeater,
+                p.is_favorite,
+                p.last_advert_time,
+                p.signal_quality,
+                p.rssi,
+                p.snr,
             )
-        return "|".join(parts)
+            for p in peers
+        }
 
     def _poll_peers(self) -> bool:
         """Check for peer changes and refresh if needed."""
@@ -318,12 +330,18 @@ class PeersView(Gtk.Box):
         return None, -1
 
     def _rebuild_lists(self, selected_name: str | None) -> None:
-        # Clear existing rows
-        for listbox in (self._contacts_list, self._network_list):
-            clear_listbox(listbox)
-
         peers = self._service.list_peers()
-        self._last_peer_snapshot = self._peer_snapshot(peers)
+        snapshot = self._peer_snapshot(peers)
+        # Remove changed or missing rows before inserting replacements.
+        # This lets unchanged rows slide into their sorted positions.
+        for listbox in (self._contacts_list, self._network_list):
+            for row in list(listbox):
+                if isinstance(row, PeerListRow):
+                    key = id(row.peer)
+                    if key in snapshot and self._last_peer_snapshot.get(key) == snapshot[key]:
+                        continue
+                listbox.remove(row)
+        self._last_peer_snapshot = snapshot
 
         contacts = sorted(
             (p for p in peers if not p.is_repeater),
@@ -352,7 +370,14 @@ class PeersView(Gtk.Box):
             listbox.append(row)
             return
 
-        for peer in peers:
+        retained = {id(row.peer): row for row in listbox}
+        for index, peer in enumerate(peers):
+            existing = retained.get(id(peer))
+            if existing is not None:
+                if existing.get_index() != index:
+                    listbox.remove(existing)
+                    listbox.insert(existing, index)
+                continue
             row = PeerListRow(peer)
             attach_context_menu(
                 row,
@@ -360,7 +385,7 @@ class PeersView(Gtk.Box):
                     self, self._service, peer, "peers", lambda: GLib.idle_add(self._refresh_peers)
                 ),
             )
-            listbox.append(row)
+            listbox.insert(row, index)
 
     def _on_peer_selected(self, listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         """Handle peer selection to show details."""

@@ -111,7 +111,6 @@ class MapView(Gtk.Box):
         self._device_marker: object | None = None
         self._marker_state: tuple = ()
         self._marker_looks: dict[str, tuple] = {}
-        self._shown_gps_errors: set[str] = set()  # Track shown errors to avoid repeats
         self._following = False  # Whether map follows device location
         self._programmatic_move = False  # Suppress follow-disable during go_to
         self._await_fix = False  # centre on the first GPS fix, until the user moves the map
@@ -123,7 +122,6 @@ class MapView(Gtk.Box):
 
         self._build_map_ui()
         self._event_store.connect("events-available", self._on_events_available)
-        GLib.timeout_add(2000, self._poll_gps)
 
         # In mock mode, auto-cycle GPS position every 5 seconds
         if self._service.is_mock_mode():
@@ -688,13 +686,10 @@ class MapView(Gtk.Box):
             self._marker_state = state
             self._refresh_markers()
 
-    def _poll_gps(self) -> bool:
-        """Poll GPS for new data (serial port). GLib timeout callback."""
-        self._service.poll_gps()
-        self._check_gps_status()
-        self._update_gps_status()
-        self._update_device_marker()
-        return True
+    def refresh_gps(self) -> None:
+        if SHUMATE_AVAILABLE:
+            self._update_gps_status()
+            self._update_device_marker()
 
     def _update_gps_status(self) -> None:
         """The status beside My Location: fix, no fix, unavailable, fixed location."""
@@ -703,14 +698,6 @@ class MapView(Gtk.Box):
             logger.debug("UI: map GPS status %r", text)
             self._gps_status.set_text(text)
             self._gps_status.set_state(pill)
-
-    def _check_gps_status(self) -> None:
-        """Check GPS status and show toast for errors."""
-        error = self._service.get_gps_error()
-        if error and error not in self._shown_gps_errors:
-            self._shown_gps_errors.add(error)
-            logger.warning("GPS error: %s", error)
-            self._show_toast(f"GPS: {error}")
 
     def _show_toast(self, message: str) -> None:
         """Show a toast message via the main window's toast overlay."""

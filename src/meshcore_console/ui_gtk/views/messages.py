@@ -301,6 +301,8 @@ class MessagesView(Gtk.Box):
         self._send_status.set_margin_bottom(4)
         self._chat_panel.append(self._send_status)
 
+        self._pending_read = False
+        self.connect("map", self._on_thread_visible)
         self._reload_channels()
         self._refresh_compose_state()
         self._event_store.connect("events-available", lambda _store: self._poll_messages())
@@ -322,19 +324,18 @@ class MessagesView(Gtk.Box):
                 # Remove the "no messages" placeholder if it was showing
                 if self._last_message_id is None:
                     clear_children(self._message_box)
+                peers = self._service.list_peers()
                 for message in new_messages:
                     msg_date = to_local(message.created_at).strftime("%Y-%m-%d")
                     if self._last_message_date and msg_date != self._last_message_date:
                         self._message_box.append(DaySeparator(msg_date))
                     self._last_message_date = msg_date
                     self._message_box.append(
-                        MessageBubble(message, self._service, self._on_message_clicked)
+                        MessageBubble(message, self._service, self._on_message_clicked, peers=peers)
                     )
                 self._last_message_id = new_messages[-1].message_id
                 if self._is_at_bottom:
-                    # the view follows once the new bubbles are laid out
-                    # (_on_scroll_extent_changed)
-                    self._service.mark_channel_read(self._selected_channel_id)
+                    self._mark_read_when_visible()
             for channel in self._service.list_channels():
                 self._update_channel_unread_display(channel.channel_id, channel.unread_count)
         self._refresh_compose_state()
@@ -457,7 +458,7 @@ class MessagesView(Gtk.Box):
             if channel.channel_id != "public":
                 gesture = Gtk.GestureClick.new()
                 gesture.set_button(Gdk.BUTTON_SECONDARY)
-                gesture.connect("pressed", self._on_channel_right_click, row)
+                gesture.connect("pressed", self._on_channel_right_click)
                 row.add_controller(gesture)
 
             self._channel_list.append(row)
@@ -468,12 +469,8 @@ class MessagesView(Gtk.Box):
                 selected_row = row
 
         if selected_row is not None:
+            # row-selected updates the title and builds the thread synchronously.
             self._channel_list.select_row(selected_row)
-            self._selected_channel_id = getattr(
-                selected_row, "channel_id", self._selected_channel_id
-            )
-
-        self._reload_messages()
 
     def _reload_messages(self) -> None:
         clear_children(self._message_box)
@@ -503,12 +500,13 @@ class MessagesView(Gtk.Box):
 
         today = GLib.DateTime.new_now_local().format("%Y-%m-%d")
         prev_date: str | None = None
+        peers = self._service.list_peers()
         for idx, message in enumerate(messages):
             msg_date = to_local(message.created_at).strftime("%Y-%m-%d")
             if msg_date != prev_date and not (prev_date is None and msg_date == today):
                 self._message_box.append(DaySeparator(msg_date))
             prev_date = msg_date
-            bubble = MessageBubble(message, self._service, self._on_message_clicked)
+            bubble = MessageBubble(message, self._service, self._on_message_clicked, peers=peers)
             self._message_box.append(bubble)
             if idx == first_unread_idx:
                 first_unread_widget = bubble
@@ -798,8 +796,19 @@ class MessagesView(Gtk.Box):
         self._selected_channel_id = channel_id
         self._update_thread_title(channel_id)
         self._reload_messages()
-        self._service.mark_channel_read(channel_id)
-        self._update_channel_unread_display(channel_id, 0)
+        self._mark_read_when_visible()
+
+    def _on_thread_visible(self, _view: Gtk.Widget) -> None:
+        if self._pending_read:
+            self._mark_read_when_visible()
+
+    def _mark_read_when_visible(self) -> None:
+        # Preloading a hidden tab must not clear unread counts.
+        self._pending_read = not self.get_mapped()
+        if self._pending_read:
+            return
+        self._service.mark_channel_read(self._selected_channel_id)
+        self._update_channel_unread_display(self._selected_channel_id, 0)
 
     def _update_channel_unread_display(self, channel_id: str, count: int) -> None:
         """Update the unread label in the sidebar without rebuilding the channel list."""
@@ -856,9 +865,9 @@ class MessagesView(Gtk.Box):
         _n_press: int,
         x: float,
         y: float,
-        row: Gtk.ListBoxRow,
     ) -> None:
         """Show context menu on right-click for channel actions."""
+        row = gesture.get_widget()
         channel_id = getattr(row, "channel_id", None)
         logger.debug("UI: channel right-click channel_id=%s", channel_id)
         if not channel_id:
@@ -1247,10 +1256,6 @@ class MessagesView(Gtk.Box):
 
         # Reload channels to include the newly-ensured channel, then select it
         self._reload_channels()
-        self._update_thread_title(channel.channel_id)
-        self._reload_messages()
-        self._service.mark_channel_read(channel.channel_id)
-        self._update_channel_unread_display(channel.channel_id, 0)
 
 
 def _dm_candidate_row(peer: Peer) -> Gtk.ListBoxRow:
