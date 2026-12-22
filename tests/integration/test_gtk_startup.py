@@ -214,3 +214,20 @@ def test_analyzer_dedupe_keeps_latest_reception(analyzer, monkeypatch):
     assert nodes(analyzer)[:2] == ["station-201", "station-199"]
     analyzer._dedupe_btn.set_active(False)
     assert nodes(analyzer)[:3] == ["station-201", "station-200", "station-199"]
+
+
+def test_single_arrivals_retire_old_rows_and_their_day_separator(analyzer, monkeypatch):
+    drain()
+    # Make just the last visible record yesterday's, then push it out.
+    analyzer._packets[179].date = "2020-01-01"
+    analyzer._refresh_stream()
+    assert len(analyzer._separators) == 1
+    first = analyzer._stream.get_row_at_index(0)
+    analyzer._stream.select_row(first)
+    for i in range(200, 205):
+        monkeypatch.setattr(analyzer._service, "poll_events", lambda limit, n=i: [packet(n)])
+        analyzer._event_store.pump()
+    assert not analyzer._separators
+    assert len(analyzer._rows) == len(analyzer._visible_ids) == 180
+    assert analyzer._stream.get_selected_row() is first
+    assert nodes(analyzer) == [f"station-{i}" for i in range(204, 24, -1)]

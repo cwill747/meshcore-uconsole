@@ -343,12 +343,38 @@ class AnalyzerView(Gtk.Box):
         if changed:
             if self._paused:
                 self._render_pending = True
+            elif len(events) == 1 and self._can_prepend():
+                self._prepend_latest()
             else:
                 self._refresh_stream()
         if self._geom_debug:
             print(f"[ui-geom] analyzer post-refresh packets={len(self._packets)}")
             self._debug_width_report("post")
         return True
+
+    def _can_prepend(self) -> bool:
+        # No filter, day rollover or incomplete history to reconcile.
+        return (
+            not self._query
+            and self._active_filter == AnalyzerFilter.ALL
+            and not self._dedupe
+            and not self._history_source
+            and len(self._packets) > 1
+            and self._packets[0].date == self._packets[1].date == datetime.now().date().isoformat()
+        )
+
+    def _prepend_latest(self) -> None:
+        if len(self._packets) > self.MAX_ROWS:
+            key = id(self._packets[self.MAX_ROWS])
+            self._stream.remove(self._rows.pop(key))
+            self._visible_ids.remove(key)
+            if separator := self._separators.pop(key, None):
+                self._stream.remove(separator)
+        packet = self._packets[0]
+        row = self._build_stream_row(packet)
+        self._rows[id(packet)] = row
+        self._visible_ids.add(id(packet))
+        self._stream.prepend(row)
 
     def _enrich_recent_record(self, handler_event: dict) -> None:
         """Back-fill a recent GRP_TXT/TXT_MSG PacketRecord with decrypted handler data."""
