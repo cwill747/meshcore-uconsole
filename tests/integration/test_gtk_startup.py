@@ -127,3 +127,90 @@ def test_preload_keeps_selection_and_unread_state(monkeypatch):
         read.assert_called_with(messages._selected_channel_id)
     finally:
         window.destroy()
+
+
+def test_analyzer_search_reuses_history_and_selection(analyzer):
+    drain()
+    original = list(analyzer._stream)
+    selected = original[10]
+    analyzer._stream.select_row(selected)
+    analyzer._on_search_changed("station-189")
+    assert list(analyzer._stream) == [selected]
+    assert analyzer._stream.get_selected_row() is selected
+    analyzer._on_search_changed("")
+    drain()
+    assert list(analyzer._stream) == original
+    assert analyzer._stream.get_selected_row() is selected
+    analyzer._on_search_changed("station-101")
+    assert analyzer._selected_packet is None
+    assert not analyzer._details_revealer.get_reveal_child()
+
+
+def test_analyzer_burst_replaces_pending_history(analyzer, monkeypatch):
+    drain()
+    burst = [packet(i) for i in range(200, 600)]
+    monkeypatch.setattr(analyzer._service, "poll_events", lambda limit: burst)
+    analyzer._event_store.pump(limit=400)
+    assert nodes(analyzer) == [f"station-{i}" for i in range(599, 575, -1)]
+    analyzer._on_search_changed("station-212")
+    drain()
+    assert nodes(analyzer) == ["station-212"]
+    analyzer._on_search_changed("")
+    drain()
+    assert nodes(analyzer) == [f"station-{i}" for i in range(599, 419, -1)]
+    assert len(analyzer._rows) == 180
+
+
+def test_analyzer_cached_row_receives_decoded_text(analyzer, monkeypatch):
+    drain()
+    event = packet(200)
+    event["data"].update(payload_type_name="GRP_TXT", packet_hash="ABC")
+    monkeypatch.setattr(analyzer._service, "poll_events", lambda limit: [event])
+    analyzer._event_store.pump()
+    row = analyzer._stream.get_row_at_index(0)
+    analyzer._on_search_changed("station-101")
+    assert row.get_parent() is None
+    event = {
+        "type": "mesh.channel.message.new",
+        "data": {"packet_hash": "ABC", "sender_name": "Alice", "message_text": "hello"},
+    }
+    analyzer._event_store.pump()
+    analyzer._on_search_changed("")
+    drain()
+    assert analyzer._stream.get_row_at_index(0) is row
+    _, _, node, _, content, _ = row.get_child()
+    assert node.get_text() == node.get_tooltip_text() == "Alice"
+    assert "hello" in content.get_text()
+
+
+def test_analyzer_day_boundary_moves_with_filter(analyzer, monkeypatch):
+    drain()
+    batch = [dict(packet(i), received_at="2020-01-01T12:00:00Z") for i in (200, 201)]
+    monkeypatch.setattr(analyzer._service, "poll_events", lambda limit: batch)
+    analyzer._event_store.pump()
+
+    def entries():
+        return [
+            row._packet_record.node if hasattr(row, "_packet_record") else "day"
+            for row in analyzer._stream
+        ]
+
+    assert entries()[:5] == ["day", "station-201", "station-200", "day", "station-199"]
+    analyzer._on_search_changed("station-200")
+    assert entries() == ["day", "station-200"]
+    analyzer._on_search_changed("")
+    drain()
+    assert entries()[:5] == ["day", "station-201", "station-200", "day", "station-199"]
+
+
+def test_analyzer_dedupe_keeps_latest_reception(analyzer, monkeypatch):
+    drain()
+    analyzer._dedupe_btn.set_active(True)
+    batch = [packet(i) for i in (200, 201)]
+    for event in batch:
+        event["data"]["packet_hash"] = "ABC"
+    monkeypatch.setattr(analyzer._service, "poll_events", lambda limit: batch)
+    analyzer._event_store.pump()
+    assert nodes(analyzer)[:2] == ["station-201", "station-199"]
+    analyzer._dedupe_btn.set_active(False)
+    assert nodes(analyzer)[:3] == ["station-201", "station-200", "station-199"]

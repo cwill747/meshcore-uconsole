@@ -7,6 +7,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 
 import gi
 
@@ -21,7 +22,7 @@ from meshcore_console.core.packets import get_handler
 from meshcore_console.core.search import text_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.meshcore.packet_scope import matching_regions
-from meshcore_console.ui_gtk.helpers import clear_children, clear_listbox, navigate
+from meshcore_console.ui_gtk.helpers import clear_children, navigate
 from meshcore_console.ui_gtk.layout import Layout
 from meshcore_console.ui_gtk.node_actions import copy_text, node_actions
 from meshcore_console.ui_gtk.state import UiEventStore
@@ -114,6 +115,7 @@ def packet_matches(record: PacketRecord, query: str) -> bool:
 
 
 class AnalyzerView(Gtk.Box):
+    MAX_ROWS = 180
     # Column widths in characters -- sized to fit content at any monospace font.
     COL_TIME_CHARS = 8  # HH:MM:SS (the details show the hundredths)
     COL_TYPE_CHARS = 4  # Short labels: GRPT, RESP, CTRL, etc.
@@ -241,7 +243,12 @@ class AnalyzerView(Gtk.Box):
         # Load stored packets from persistent storage
         self._history_source = 0
         self._load_stored_packets()
-        self._refresh_stream(startup=True)
+        # A record can share a hash or packet_id with other receptions.
+        # Each row owns its record, so its object id stays unique while cached.
+        self._rows: dict[int, Gtk.ListBoxRow] = {}
+        self._visible_ids: set[int] = set()
+        self._separators: dict[int, DaySeparator] = {}
+        self._refresh_stream()
         self._refresh_details()
 
     def _load_stored_packets(self) -> None:
@@ -269,11 +276,11 @@ class AnalyzerView(Gtk.Box):
             button.set_tooltip_text("Pause stream")
             if self._render_pending:
                 self._render_pending = False
-                self._refresh_all()
+                self._refresh_stream()
 
     def _on_dedupe_toggled(self, button: Gtk.ToggleButton) -> None:
         self._dedupe = button.get_active()
-        self._refresh_all()
+        self._refresh_stream()
 
     def start_search(self) -> None:
         self._search.start()
@@ -297,14 +304,14 @@ class AnalyzerView(Gtk.Box):
 
     def _on_search_changed(self, query: str) -> None:
         self._query = query
-        self._refresh_all()
+        self._refresh_stream()
 
     def _on_filter_clicked(self, _button: Gtk.ToggleButton, filter_type: AnalyzerFilter) -> None:
         logger.debug("UI: filter clicked filter=%s", filter_type.value)
         self._active_filter = filter_type
         for key, btn in self._filter_buttons.items():
             btn.set_active(key == filter_type)
-        self._refresh_all()
+        self._refresh_stream()
 
     def _poll_events(self) -> bool:
         # Keep collecting while paused (only rendering stops): the event store
@@ -319,23 +326,25 @@ class AnalyzerView(Gtk.Box):
                 f"[ui-geom] analyzer pre-refresh packets={len(self._packets)} new_events={len(events)}"
             )
             self._debug_width_report("pre")
-        new_records: list[PacketRecord] = []
+        changed = False
         for event in events:
             etype = event.get("type", "")
             # Handler events carry decrypted data — back-fill the most recent
             # unenriched packet record so the analyzer shows sender + text.
             if etype in (EventType.MESH_CHANNEL_MESSAGE_NEW, EventType.MESH_MESSAGE_NEW):
                 self._enrich_recent_record(event)
+                if self._query:
+                    changed = True  # Search includes sender and decrypted content.
                 continue
             record = self.packet_record(event)
             if record is not None:
                 self._packets.appendleft(record)
-                new_records.append(record)
-        if new_records:
+                changed = True
+        if changed:
             if self._paused:
                 self._render_pending = True
             else:
-                self._append_new_rows(new_records)
+                self._refresh_stream()
         if self._geom_debug:
             print(f"[ui-geom] analyzer post-refresh packets={len(self._packets)}")
             self._debug_width_report("post")
@@ -372,30 +381,18 @@ class AnalyzerView(Gtk.Box):
                 record.content = f"[#{channel}] {msg_text}" if msg_text else f"[#{channel}]"
             # Update the visible GTK row
             self._update_row_for_record(record)
+            if record is self._selected_packet:
+                self._refresh_details()
             break
 
     def _update_row_for_record(self, record: PacketRecord) -> None:
-        """Find and update the GTK row displaying *record*."""
-        for idx in range(
-            self._stream.get_n_items() if hasattr(self._stream, "get_n_items") else 500
-        ):
-            row = self._stream.get_row_at_index(idx)
-            if row is None:
-                break
-            if getattr(row, "_packet_record", None) is record:
-                line = row.get_child()
-                if line is None:
-                    break
-                # Children: time, type, node, route, content, signal
-                children = []
-                child = line.get_first_child()
-                while child is not None:
-                    children.append(child)
-                    child = child.get_next_sibling()
-                if len(children) >= 5:
-                    children[2].set_label(record.node)  # node label
-                    children[4].set_label(record.content)  # content label
-                break
+        # Search may temporarily detach a row. Keep its labels current too.
+        row = self._rows.get(id(record))
+        if row is not None:
+            _, _, node, _, content, _ = row.get_child()
+            node.set_label(record.node)
+            node.set_tooltip_text(record.node)
+            content.set_label(record.content)
 
     @staticmethod
     def _measure_h(widget: Gtk.Widget) -> tuple[int, int]:
@@ -595,94 +592,24 @@ class AnalyzerView(Gtk.Box):
         return now.format("%H:%M:%S.%f")[:11], now.format("%Y-%m-%d")
 
     def _filtered_packets(self) -> list[PacketRecord]:
-        packets = [p for p in self._packets if self._matches_filter(p)]
-        if self._dedupe:
-            seen: set[str] = set()
-            deduped: list[PacketRecord] = []
-            for p in packets:
-                if p.packet_hash and p.packet_hash in seen:
-                    continue
-                if p.packet_hash:
-                    seen.add(p.packet_hash)
-                deduped.append(p)
-            return deduped
-        return packets
+        if not self._query and self._active_filter == AnalyzerFilter.ALL and not self._dedupe:
+            return list(islice(self._packets, self.MAX_ROWS))
 
-    def _matches_filter(self, record: PacketRecord) -> bool:
-        """Check if a record matches the type filter and the search."""
-        return packet_matches(record, self._query) and type_matches(
-            record.packet_type, self._active_filter
-        )
-
-    def _refresh_all(self) -> None:
-        self._refresh_stream()
-        self._refresh_details()
-
-    def _append_new_rows(self, new_records: list[PacketRecord]) -> None:
-        """Incrementally prepend new rows to the stream ListBox."""
-        if self._history_source:
-            # The deque already includes the new arrivals. Rebuild once so
-            # the remaining history cannot append stale rows past the limit.
-            self._refresh_all()
-            return
-        # Filter new records that match the current filter and dedupe.
-        # For dedupe: keep the first of each hash within the new batch, and
-        # suppress any whose hash already existed in the deque before this batch.
-        new_set = set(id(r) for r in new_records)
-        seen_hashes: set[str] = set()
-        matching: list[PacketRecord] = []
-        for r in new_records:
-            if not self._matches_filter(r):
+        packets = []
+        seen: set[str] = set()
+        for packet in self._packets:
+            if not type_matches(packet.packet_type, self._active_filter):
                 continue
-            if self._dedupe and r.packet_hash:
-                if r.packet_hash in seen_hashes:
+            if not packet_matches(packet, self._query):
+                continue
+            if self._dedupe and packet.packet_hash:
+                if packet.packet_hash in seen:
                     continue
-                seen_hashes.add(r.packet_hash)
-                if any(
-                    p.packet_hash == r.packet_hash for p in self._packets if id(p) not in new_set
-                ):
-                    continue
-            matching.append(r)
-        if not matching:
-            return
-
-        # If new records span multiple dates, or bridge a date boundary with
-        # existing rows, do a full rebuild so day separators are inserted.
-        dates = {r.date for r in matching}
-        # Find the first actual packet row (skip DaySeparator rows)
-        idx = 0
-        while True:
-            existing = self._stream.get_row_at_index(idx)
-            if existing is None:
+                seen.add(packet.packet_hash)
+            packets.append(packet)
+            if len(packets) == self.MAX_ROWS:
                 break
-            rec = getattr(existing, "_packet_record", None)
-            if rec:
-                dates.add(rec.date)
-                break
-            idx += 1
-        if len(dates) > 1:
-            self._refresh_all()
-            return
-
-        # Single date — fast incremental prepend.  matching is oldest-first
-        # (chronological from event store), so inserting each at the insert
-        # position naturally reverses to newest-first.
-        # Insert after the leading date separator (position 1) if one exists,
-        # otherwise at position 0.
-        insert_pos = 1 if isinstance(self._stream.get_row_at_index(0), DaySeparator) else 0
-        for record in matching:
-            row = self._build_stream_row(record)
-            self._stream.insert(row, insert_pos)
-
-        # Trim overflow rows from the bottom
-        max_rows = 180
-        idx = max_rows
-        while True:
-            overflow = self._stream.get_row_at_index(idx)
-            if overflow is None:
-                break
-            self._stream.remove(overflow)
-            idx = max_rows  # re-check same index after removal
+        return packets
 
     def _build_stream_row(self, packet: PacketRecord) -> Gtk.ListBoxRow:
         """Create a single ListBoxRow for a packet record."""
@@ -690,12 +617,12 @@ class AnalyzerView(Gtk.Box):
         setattr(row, "_packet_record", packet)
         row.add_css_class(f"row-{self._type_class(packet.packet_type)}")
 
-        line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        line = Gtk.Box.new(Gtk.Orientation.HORIZONTAL, 6)
         line.add_css_class("analyzer-stream-row")
         line.set_margin_start(4)
         line.set_margin_end(4)
 
-        time_label = Gtk.Label(label=packet.timestamp[: self.COL_TIME_CHARS])
+        time_label = Gtk.Label.new(packet.timestamp[: self.COL_TIME_CHARS])
         time_label.add_css_class("panel-muted")
         time_label.set_xalign(0)
         time_label.set_width_chars(self.COL_TIME_CHARS)
@@ -705,7 +632,7 @@ class AnalyzerView(Gtk.Box):
         line.append(time_label)
 
         handler = get_handler(packet.packet_type)
-        type_label = Gtk.Label(label=handler.short_label)
+        type_label = Gtk.Label.new(handler.short_label)
         type_label.add_css_class("packet-type")
         type_label.add_css_class(handler.css_class)
         type_label.set_xalign(0)
@@ -715,7 +642,7 @@ class AnalyzerView(Gtk.Box):
         type_label.set_ellipsize(Pango.EllipsizeMode.END)
         line.append(type_label)
 
-        node_label = Gtk.Label(label=packet.node)
+        node_label = Gtk.Label.new(packet.node)
         node_label.set_tooltip_text(packet.node)
         node_label.set_xalign(0)
         node_label.set_width_chars(self.COL_NODE_CHARS)
@@ -726,7 +653,7 @@ class AnalyzerView(Gtk.Box):
 
         is_direct = packet.path_len == 0
         route_text = "D" if is_direct else f"{packet.path_len}R"
-        route_label = Gtk.Label(label=route_text)
+        route_label = Gtk.Label.new(route_text)
         route_label.add_css_class("route-indicator")
         route_label.add_css_class("route-direct" if is_direct else "route-relayed")
         route_label.set_xalign(0.5)
@@ -737,7 +664,7 @@ class AnalyzerView(Gtk.Box):
 
         row.add_css_class("route-direct" if is_direct else "route-relayed")
 
-        content_label = Gtk.Label(label=packet.content)
+        content_label = Gtk.Label.new(packet.content)
         content_label.add_css_class("panel-muted")
         content_label.set_xalign(0)
         content_label.set_hexpand(True)
@@ -745,7 +672,7 @@ class AnalyzerView(Gtk.Box):
         content_label.set_ellipsize(Pango.EllipsizeMode.END)
         line.append(content_label)
 
-        sig_label = Gtk.Label(label=signal_text(packet.rssi, packet.snr))
+        sig_label = Gtk.Label.new(signal_text(packet.rssi, packet.snr))
         sig_label.add_css_class("analyzer-rssi")
         sig_label.set_xalign(0)
         sig_label.set_width_chars(self.COL_SIGNAL_CHARS)
@@ -759,58 +686,66 @@ class AnalyzerView(Gtk.Box):
         attach_context_menu(row, lambda: self._packet_actions(row_ref(), packet))
         return row
 
-    def _refresh_stream(self, *, startup: bool = False) -> None:
-        """Cancel unfinished history on a new filter, search, or stream rebuild."""
+    def _refresh_stream(self) -> None:
+        """Keep rows in place across filters, history batches, and live arrivals."""
         if self._history_source:
             GLib.source_remove(self._history_source)
             self._history_source = 0
-        packets = self._filtered_packets()[:180]
-        clear_listbox(self._stream)
 
-        # All records are searchable immediately. Only build the first
-        # screen of widgets before the first frame and radio autoconnect.
-        today = GLib.DateTime.new_now_local().format("%Y-%m-%d")
-        index = 0
+        packets = self._filtered_packets()
+        # A filter can move a day boundary even when the date stays visible.
+        previous = GLib.DateTime.new_now_local().format("%Y-%m-%d")
+        wanted: set[int] = set()
+        boundaries: set[int] = set()
+        pending: deque[tuple[int, PacketRecord]] = deque()
+        for index, packet in enumerate(packets):
+            key = id(packet)
+            wanted.add(key)
+            boundary = packet.date != previous
+            if key not in self._visible_ids or (boundary and key not in self._separators):
+                pending.append((index + len(boundaries), packet))
+            if boundary:
+                boundaries.add(key)
+                previous = packet.date
 
+        for key in self._visible_ids - wanted:
+            self._stream.remove(self._rows[key])
+            self._visible_ids.remove(key)
+
+        for key in self._separators.keys() - boundaries:
+            self._stream.remove(self._separators.pop(key))
+
+        # Keep detached rows for clearing a search, within the same widget
+        # budget as an unfiltered stream. Reserve space for pending history.
+        spare = self.MAX_ROWS - len(packets)
+        stale = self._rows.keys() - wanted
+        while len(stale) > spare:
+            del self._rows[stale.pop()]
+
+        # Surviving rows never change relative order. Insert only missing
+        # rows, yielding between batches when a large result set is new.
         def append_batch() -> bool:
-            nonlocal index
-            end = min(index + 24, len(packets)) if startup else len(packets)
-            while index < end:
-                packet = packets[index]
-                previous = packets[index - 1].date if index else today
-                if packet.date != previous:
-                    self._stream.append(DaySeparator(packet.date))
-                self._stream.append(self._build_stream_row(packet))
-                index += 1
-            if index == len(packets):
+            for _ in range(min(24, len(pending))):
+                position, packet = pending.popleft()
+                key = id(packet)
+                if key in boundaries:
+                    if key not in self._separators:
+                        separator = DaySeparator(packet.date)
+                        self._separators[key] = separator
+                        self._stream.insert(separator, position)
+                    position += 1
+                if key not in self._visible_ids:
+                    if key not in self._rows:
+                        self._rows[key] = self._build_stream_row(packet)
+                    self._stream.insert(self._rows[key], position)
+                    self._visible_ids.add(key)
+            if not pending:
                 self._history_source = 0
                 return False
             return True
 
-        if append_batch():
+        if pending and append_batch():
             self._history_source = GLib.idle_add(append_batch, priority=GLib.PRIORITY_LOW)
-
-        if self._selected_packet is None:
-            self._stream.unselect_all()
-            return
-
-        # Re-select the previously selected packet by matching packet_id
-        found = False
-        idx = 0
-        while True:
-            row = self._stream.get_row_at_index(idx)
-            if row is None:
-                break
-            rec = getattr(row, "_packet_record", None)
-            if rec is not None and rec.packet_id == self._selected_packet.packet_id:
-                self._stream.select_row(row)
-                found = True
-                break
-            idx += 1
-        if not found:
-            self._selected_packet = None
-            self._stream.unselect_all()
-            self._details_revealer.set_reveal_child(False)
 
     def _on_packet_selected(self, _listbox: Gtk.ListBox, row: Gtk.ListBoxRow | None) -> None:
         if row is None:
