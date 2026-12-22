@@ -77,15 +77,13 @@ def _result_row(peer: Peer | None) -> Gtk.ListBoxRow:
     return row
 
 
-def marker_state(peers: list[Peer]) -> tuple:
-    """What the peer markers show: name, position, repeater flag."""
-    return tuple(
-        sorted(
-            (p.display_name, p.latitude, p.longitude, p.is_repeater)
-            for p in peers
-            if p.latitude is not None and p.longitude is not None
-        )
-    )
+def marker_state(peers: list[Peer]) -> dict[str, tuple[str, bool, float, float]]:
+    """Snapshot only visible properties. The service can mutate peers in place."""
+    return {
+        p.peer_id: (p.display_name, p.is_repeater, p.latitude, p.longitude)
+        for p in peers
+        if p.latitude is not None and p.longitude is not None
+    }
 
 
 if SHUMATE_AVAILABLE:
@@ -107,10 +105,10 @@ class MapView(Gtk.Box):
         self._layout = layout
         self._selected_peer: Peer | None = None
         self._area_picker_focus: Gtk.Widget | None = None
-        self._peer_markers: dict[str, object] = {}  # peer_id -> marker
+        self._peer_markers: dict[str, Shumate.Marker] = {}  # peer_id -> marker
         self._device_marker: object | None = None
-        self._marker_state: tuple = ()
-        self._marker_looks: dict[str, tuple] = {}
+        self._marker_state: dict[str, tuple[str, bool, float, float]] = {}
+        self._markers_dirty = False
         self._following = False  # Whether map follows device location
         self._programmatic_move = False  # Suppress follow-disable during go_to
         self._await_fix = False  # centre on the first GPS fix, until the user moves the map
@@ -121,6 +119,7 @@ class MapView(Gtk.Box):
             return
 
         self._build_map_ui()
+        self.connect("map", self._on_map_visible)
         self._event_store.connect("events-available", self._on_events_available)
 
         # In mock mode, auto-cycle GPS position every 5 seconds
@@ -187,20 +186,21 @@ class MapView(Gtk.Box):
         self._online_tiles = settings.online_map_tiles
         self._tiles = TileSource(self._archive)
         self._hosted = None
-        self._api_key = self._configured_key()
+        self._api_key = self._configured_key(settings)
         self._selected_area = None
         self._install_renderer()
 
         # Open where the user left the map; on a first start at this device,
         # else around the known peers (it used to open on the middle of the US)
         device = self._service.get_device_location()
+        peers = self._service.list_peers()
         (lat, lon, zoom), source = initial_view(
             gps_fix=device if self._service.has_gps_fix() else None,
             saved=self._service.get_map_view(),
             device=device,
             peers=[
                 (p.latitude, p.longitude)
-                for p in self._service.list_peers()
+                for p in peers
                 if p.latitude is not None
                 and p.longitude is not None
                 and (p.latitude, p.longitude) != (0.0, 0.0)
@@ -248,7 +248,8 @@ class MapView(Gtk.Box):
         self._details_panel.append(self._details_content)
 
         # Initial marker load
-        self._refresh_markers()
+        self._refresh_markers(peers)
+        self._update_device_marker()
 
     def _install_renderer(self):
         self._map.set_map_source(self._make_renderer(self._tiles))
@@ -607,19 +608,17 @@ class MapView(Gtk.Box):
             self._show_toast(message + " Online map switched off.")
         return False
 
-    def _configured_key(self):
-        return (
-            self._service.get_settings().protomaps_api_key
-            or os.getenv("MESHCORE_PROTOMAPS_API_KEY", "").strip()
-        )
+    @staticmethod
+    def _configured_key(settings):
+        return settings.protomaps_api_key or os.getenv("MESHCORE_PROTOMAPS_API_KEY", "").strip()
 
     def _toggle_online(self, button):
         if not button.get_active():
             if self._hosted:
                 self._hosted.stop()
             self._hosted = None
-        elif self._configured_key():
-            self._api_key = self._configured_key()
+        elif key := self._configured_key(self._service.get_settings()):
+            self._api_key = key
             self._hosted = HostedTiles(
                 self._api_key, lambda src, msg: GLib.idle_add(self._online_error, src, msg)
             )
@@ -655,7 +654,7 @@ class MapView(Gtk.Box):
     def _apply_tile_setting(self) -> None:
         settings = self._service.get_settings()
         online = settings.online_map_tiles
-        key = self._configured_key()
+        key = self._configured_key(settings)
         if self._api_key != key:
             self._api_key = key
             if self._hosted:
@@ -679,12 +678,15 @@ class MapView(Gtk.Box):
     def _on_events_available(self, _store: object) -> None:
         """Handle events-available signal — refresh peer markers."""
         self._apply_tile_setting()
-        # Compare what the markers show, not how many there are: a moved or
-        # renamed peer kept its old marker while the count stayed the same.
-        state = marker_state(self._service.list_peers())
-        if state != self._marker_state:
-            self._marker_state = state
-            self._refresh_markers()
+        if self.get_mapped():
+            self._refresh_markers(self._service.list_peers())
+        else:
+            self._markers_dirty = True
+
+    def _on_map_visible(self, _widget: Gtk.Widget) -> None:
+        if self._markers_dirty:
+            self._markers_dirty = False
+            self._refresh_markers(self._service.list_peers())
 
     def refresh_gps(self) -> None:
         if SHUMATE_AVAILABLE:
@@ -718,61 +720,49 @@ class MapView(Gtk.Box):
         except Exception as e:
             print(f"[MapView] Toast error: {e}", file=sys.stderr)
 
-    def _refresh_markers(self) -> None:
-        """Refresh all peer markers."""
-        peers = self._service.list_peers()
-        self._marker_state = marker_state(peers)
+    def _refresh_markers(self, peers: list[Peer]) -> None:
+        state = marker_state(peers)
+        previous = self._marker_state
+        if state == previous:
+            return
 
-        # Track which peers we've seen
-        seen_ids: set[str] = set()
+        for peer_id in previous.keys() - state.keys():
+            self._marker_layer.remove_marker(self._peer_markers.pop(peer_id))
 
-        for peer in peers:
-            if peer.latitude is None or peer.longitude is None:
+        for peer_id, current in state.items():
+            old = previous.get(peer_id)
+            if old == current:
                 continue
+            if old is not None:
+                if old[:2] == current[:2]:
+                    self._peer_markers[peer_id].set_location(current[2], current[3])
+                    continue
+                self._marker_layer.remove_marker(self._peer_markers.pop(peer_id))
+            marker = self._create_peer_marker(peer_id, *current)
+            self._peer_markers[peer_id] = marker
+            self._marker_layer.add_marker(marker)
 
-            seen_ids.add(peer.peer_id)
+        self._marker_state = state
 
-            look = (peer.display_name, peer.is_repeater, peer.is_favorite)
-            if peer.peer_id in self._peer_markers and self._marker_looks.get(peer.peer_id) != look:
-                # renamed or restyled: the marker's label is built once, rebuild it
-                self._marker_layer.remove_marker(self._peer_markers.pop(peer.peer_id))
-            self._marker_looks[peer.peer_id] = look
-            if peer.peer_id in self._peer_markers:
-                # Update existing marker position
-                marker = self._peer_markers[peer.peer_id]
-                marker.set_location(peer.latitude, peer.longitude)
-            else:
-                # Create new marker
-                marker = self._create_peer_marker(peer)
-                self._peer_markers[peer.peer_id] = marker
-                self._marker_layer.add_marker(marker)
-
-        # Remove markers for peers no longer in list
-        for peer_id in list(self._peer_markers.keys()):
-            if peer_id not in seen_ids:
-                marker = self._peer_markers.pop(peer_id)
-                self._marker_layer.remove_marker(marker)
-
-        # Update device marker
-        self._update_device_marker()
-
-    def _create_peer_marker(self, peer: Peer) -> Shumate.Marker:
+    def _create_peer_marker(
+        self, peer_id: str, name: str, is_repeater: bool, lat: float, lon: float
+    ) -> Shumate.Marker:
         """Create a marker for a peer."""
         marker = Shumate.Marker.new()
-        marker.set_location(peer.latitude, peer.longitude)
+        marker.set_location(lat, lon)
 
         # Create marker widget
-        marker_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        marker_box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 2)
         marker_box.set_halign(Gtk.Align.CENTER)
 
         # Marker dot
-        dot = Gtk.DrawingArea()
+        dot = Gtk.DrawingArea.new()
         dot.set_size_request(16, 16)
-        dot.set_draw_func(self._draw_marker_dot, peer)
+        dot.set_draw_func(self._draw_marker_dot, is_repeater)
         marker_box.append(dot)
 
         # Label
-        label = Gtk.Label(label=peer.display_name)
+        label = Gtk.Label.new(name)
         label.add_css_class("map-marker-label")
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_max_width_chars(12)
@@ -780,27 +770,24 @@ class MapView(Gtk.Box):
 
         marker.set_child(marker_box)
 
-        # Store peer reference for click handling
-        setattr(marker, "_peer", peer)
-
-        # Make marker clickable
+        # Keep only the ID so removed markers do not retain themselves via the gesture.
         click = Gtk.GestureClick.new()
-        click.connect("released", self._on_marker_clicked, marker)
+        click.connect("released", self._on_marker_clicked, peer_id)
         marker_box.add_controller(click)
 
         return marker
 
+    @staticmethod
     def _draw_marker_dot(
-        self,
         area: Gtk.DrawingArea,
         cr: object,  # cairo.Context
         width: int,
         height: int,
-        peer: Peer,
+        is_repeater: bool,
     ) -> None:
         """Draw a marker dot."""
         # Choose color based on peer type
-        if peer.is_repeater:
+        if is_repeater:
             # Warn color (orange)
             cr.set_source_rgba(0.937, 0.725, 0.247, 1.0)  # #efb93f
         else:
@@ -858,11 +845,11 @@ class MapView(Gtk.Box):
         marker.set_location(lat, lon)
 
         # Create marker widget with pulsing effect
-        marker_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        marker_box = Gtk.Box.new(Gtk.Orientation.VERTICAL, 2)
         marker_box.set_halign(Gtk.Align.CENTER)
 
         # Marker dot with accent color
-        dot = Gtk.DrawingArea()
+        dot = Gtk.DrawingArea.new()
         dot.set_size_request(20, 20)
         dot.set_draw_func(self._draw_device_dot, None)
         marker_box.append(dot)
@@ -900,10 +887,10 @@ class MapView(Gtk.Box):
         n_press: int,
         x: float,
         y: float,
-        marker: Shumate.Marker,
+        peer_id: str,
     ) -> None:
         """Handle marker click to show details."""
-        peer = getattr(marker, "_peer", None)
+        peer = next((p for p in self._service.list_peers() if p.peer_id == peer_id), None)
         if peer is None:
             return
 
