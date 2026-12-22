@@ -57,3 +57,20 @@ def test_pump_does_not_emit_signal_when_empty() -> None:
     # Pump again — should have nothing to drain
     store.pump(limit=100)
     assert len(received) == 0
+
+
+def test_cursor_reads_only_the_retained_tail_after_wraparound() -> None:
+    from unittest.mock import Mock
+
+    service = Mock()
+    events = [{"type": str(i)} for i in range(510)]
+    service.poll_events.side_effect = [events[:500], events[500:]]
+    store = UiEventStore(service)
+    store.pump(limit=500)
+    cursor, _ = store.since(0)
+    store._do_pump()
+    assert store.since(cursor) == (510, events[500:])
+    assert store.since(0, limit=600) == (510, events[10:])
+    assert store.since(cursor, limit=2) == (510, events[-2:])
+    assert store.since(510) == (510, [])
+    assert store.recent(0) == []
