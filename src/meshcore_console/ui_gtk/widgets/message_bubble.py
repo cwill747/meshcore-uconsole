@@ -39,6 +39,7 @@ class MessageBubble(Gtk.Box):
         on_clicked: Callable[[Gtk.Button, Message], None],
         *,
         peers: list[Peer] | None = None,
+        sender_cache: dict[str, Peer | None] | None = None,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.set_margin_top(2)
@@ -47,7 +48,7 @@ class MessageBubble(Gtk.Box):
         # Sender badge
         if peers is None:
             peers = service.list_peers()
-        badge = self._make_sender_badge(message, service, peers)
+        badge = self._make_sender_badge(message, service, peers, sender_cache)
         badge.set_valign(Gtk.Align.END)
 
         # Create the bubble button
@@ -82,15 +83,17 @@ class MessageBubble(Gtk.Box):
         content.set_margin_bottom(6)
 
         # Message body (with @mention markup)
-        markup = parse_mentions(message.body, peers)
-        body_label = Gtk.Label()
-        body_label.set_markup(markup)
+        if "@[" in message.body and peers:
+            body_label = Gtk.Label()
+            body_label.set_markup(parse_mentions(message.body, peers))
+            body_label.connect("activate-link", self._on_mention_clicked)
+        else:
+            body_label = Gtk.Label(label=message.body)
         body_label.set_wrap(True)
         body_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         body_label.set_max_width_chars(50)
         body_label.set_xalign(0)
         body_label.add_css_class("message-body")
-        body_label.connect("activate-link", self._on_mention_clicked)
         content.append(body_label)
 
         # Meta line (sender for incoming, time for all)
@@ -125,7 +128,10 @@ class MessageBubble(Gtk.Box):
 
     @staticmethod
     def _make_sender_badge(
-        message: Message, service: MeshcoreService, peers: list[Peer]
+        message: Message,
+        service: MeshcoreService,
+        peers: list[Peer],
+        sender_cache: dict[str, Peer | None] | None,
     ) -> NodeBadge:
         """Create a NodeBadge for the message sender."""
         from meshcore_console.ui_gtk.widgets.node_badge import find_peer_for_hop
@@ -135,7 +141,12 @@ class MessageBubble(Gtk.Box):
             prefix = (self_key or "")[:2].upper() or "Me"
             return NodeBadge(prefix, "You", style=STYLE_SELF)
 
-        sender_peer = find_peer_for_hop(peers, message.sender_id)
+        if sender_cache is not None and message.sender_id in sender_cache:
+            sender_peer = sender_cache[message.sender_id]
+        else:
+            sender_peer = find_peer_for_hop(peers, message.sender_id)
+            if sender_cache is not None:
+                sender_cache[message.sender_id] = sender_peer
         if sender_peer and sender_peer.public_key:
             prefix = sender_peer.public_key[:2].upper()
         else:
