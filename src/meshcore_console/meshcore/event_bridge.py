@@ -10,8 +10,6 @@ from meshcore_console.core.types import (
     MeshNodeProtocol,
 )
 
-from .packet_codec import packet_to_dict
-
 
 def attach_event_service_subscriber(
     *,
@@ -36,6 +34,8 @@ def attach_dispatcher_callbacks(
     emit: EmitCallback,
     logger: LoggerCallback,
 ) -> None:
+    from .packet_codec import packet_to_dict
+
     dispatcher = node.dispatcher
 
     async def on_packet(packet: Any, raw_data: bytes) -> None:

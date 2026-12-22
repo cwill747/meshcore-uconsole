@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Iterator
 
 import gi
 
@@ -57,8 +58,8 @@ def messages_after(messages: list[Message], last_id: str | None) -> list[Message
     """
     if last_id is None:
         return messages
-    for index, message in enumerate(messages):
-        if message.message_id == last_id:
+    for index in reversed(range(len(messages))):
+        if messages[index].message_id == last_id:
             return messages[index + 1 :]
     return None
 
@@ -114,7 +115,9 @@ class MessagesView(Gtk.Box):
         self._event_store = event_store
         self._selected_channel_id = "public"
         self._last_message_id: str | None = None
-        self._last_channel_count = 0
+        self._unread_labels: dict[str, tuple[Gtk.Label, int]] = {}
+        self._history: Iterator[bool] | None = None
+        self._history_id = 0
         self._sending = False
         self._last_message_date: str | None = None
         self._selected_bubble: Gtk.Button | None = None
@@ -310,9 +313,16 @@ class MessagesView(Gtk.Box):
     def _poll_messages(self) -> bool:
         """Check for new messages/channels and refresh if changed."""
         channels = self._service.list_channels()
-        if len(channels) != self._last_channel_count:
+        ids = {channel.channel_id for channel in channels}
+        if not ids.issuperset(self._unread_labels):
             self._reload_channels()
         else:
+            # Insert newly received DMs without disturbing selection, scroll
+            # position or an open packet drawer in the current thread.
+            if len(ids) > len(self._unread_labels):
+                self._populate_channels(channels, additions_only=True)
+            for channel in channels:
+                self._update_channel_unread_display(channel.channel_id, channel.unread_count)
             messages = self._service.list_messages_for_channel(self._selected_channel_id, limit=100)
             new_messages = messages_after(messages, self._last_message_id)
             if new_messages is None:
@@ -320,6 +330,7 @@ class MessagesView(Gtk.Box):
                 # more new messages than the window holds): rebuild.
                 self._reload_messages()
             elif new_messages:
+                self._finish_history()
                 # Append only the new messages instead of full rebuild
                 # Remove the "no messages" placeholder if it was showing
                 if self._last_message_id is None:
@@ -336,8 +347,6 @@ class MessagesView(Gtk.Box):
                 self._last_message_id = new_messages[-1].message_id
                 if self._is_at_bottom:
                     self._mark_read_when_visible()
-            for channel in self._service.list_channels():
-                self._update_channel_unread_display(channel.channel_id, channel.unread_count)
         self._refresh_compose_state()
         return True
 
@@ -424,14 +433,17 @@ class MessagesView(Gtk.Box):
 
     def _reload_channels(self) -> None:
         clear_listbox(self._channel_list)
-
+        self._unread_labels.clear()
         channels = self._service.list_channels()
-        self._last_channel_count = len(channels)
         if not channels:
             channels = [Channel(channel_id="public", display_name="#public")]
+        self._populate_channels(channels, additions_only=False)
 
+    def _populate_channels(self, channels: list[Channel], *, additions_only: bool) -> None:
         selected_row: Gtk.ListBoxRow | None = None
         for index, channel in enumerate(channels):
+            if channel.channel_id in self._unread_labels:
+                continue
             row = Gtk.ListBoxRow.new()
             row.add_css_class("side-list-row")
             setattr(row, "channel_id", channel.channel_id)
@@ -451,6 +463,7 @@ class MessagesView(Gtk.Box):
             meta.add_css_class("panel-muted")
             meta.set_halign(Gtk.Align.START)
             body.append(meta)
+            self._unread_labels[channel.channel_id] = (meta, channel.unread_count)
 
             row.set_child(body)
 
@@ -461,18 +474,21 @@ class MessagesView(Gtk.Box):
                 gesture.connect("pressed", self._on_channel_right_click)
                 row.add_controller(gesture)
 
-            self._channel_list.append(row)
+            self._channel_list.insert(row, index)
 
             if channel.channel_id == self._selected_channel_id:
                 selected_row = row
             if selected_row is None and index == 0:
                 selected_row = row
 
-        if selected_row is not None:
-            # row-selected updates the title and builds the thread synchronously.
+        if selected_row is not None and not additions_only:
             self._channel_list.select_row(selected_row)
 
     def _reload_messages(self) -> None:
+        if self._history_id:
+            GLib.source_remove(self._history_id)
+            self._history_id = 0
+            self._history = None
         clear_children(self._message_box)
 
         # Hide details when reloading
@@ -495,18 +511,49 @@ class MessagesView(Gtk.Box):
             self._set_at_bottom(True)  # follow from the first message
             return
 
+        # Yield between batches while preloading in the background. A user
+        # opening the thread or an arriving message needs the complete history.
+        self._history = self._build_history(messages, unread_count)
+        if self.get_mapped():
+            self._finish_history()
+        elif self._history_batch():
+            self._history_id = GLib.idle_add(self._history_batch, priority=GLib.PRIORITY_LOW)
+
+    def _history_batch(self) -> bool:
+        if self._history is not None and next(self._history, False):
+            return True
+        self._history = None
+        self._history_id = 0
+        return False
+
+    def _finish_history(self) -> None:
+        if self._history_id:
+            GLib.source_remove(self._history_id)
+        while self._history_batch():
+            pass
+
+    def _build_history(self, messages: list[Message], unread_count: int) -> Iterator[bool]:
         first_unread_widget: Gtk.Widget | None = None
         first_unread_idx = len(messages) - unread_count if 0 < unread_count < len(messages) else -1
 
         today = GLib.DateTime.new_now_local().format("%Y-%m-%d")
         prev_date: str | None = None
         peers = self._service.list_peers()
+        sender_cache: dict[str, Peer | None] = {}
         for idx, message in enumerate(messages):
+            if idx and idx % 12 == 0:
+                yield True
             msg_date = to_local(message.created_at).strftime("%Y-%m-%d")
             if msg_date != prev_date and not (prev_date is None and msg_date == today):
                 self._message_box.append(DaySeparator(msg_date))
             prev_date = msg_date
-            bubble = MessageBubble(message, self._service, self._on_message_clicked, peers=peers)
+            bubble = MessageBubble(
+                message,
+                self._service,
+                self._on_message_clicked,
+                peers=peers,
+                sender_cache=sender_cache,
+            )
             self._message_box.append(bubble)
             if idx == first_unread_idx:
                 first_unread_widget = bubble
@@ -799,6 +846,7 @@ class MessagesView(Gtk.Box):
         self._mark_read_when_visible()
 
     def _on_thread_visible(self, _view: Gtk.Widget) -> None:
+        self._finish_history()
         if self._pending_read:
             self._mark_read_when_visible()
 
@@ -812,21 +860,11 @@ class MessagesView(Gtk.Box):
 
     def _update_channel_unread_display(self, channel_id: str, count: int) -> None:
         """Update the unread label in the sidebar without rebuilding the channel list."""
-        idx = 0
-        row = self._channel_list.get_row_at_index(idx)
-        while row is not None:
-            if getattr(row, "channel_id", None) == channel_id:
-                body = row.get_child()
-                if body is not None:
-                    # The body box has: [title_label, meta_label]
-                    child = body.get_first_child()
-                    if child is not None:
-                        meta = child.get_next_sibling()
-                        if isinstance(meta, Gtk.Label):
-                            meta.set_text(f"{count} unread")
-                return
-            idx += 1
-            row = self._channel_list.get_row_at_index(idx)
+        current = self._unread_labels.get(channel_id)
+        if current is not None and current[1] != count:
+            label = current[0]
+            label.set_text(f"{count} unread")
+            self._unread_labels[channel_id] = (label, count)
 
     def _build_channel_actions(self, popover: Gtk.Popover, channel_id: str) -> bool:
         """Put the actions for ``channel_id`` into ``popover``; False if none apply."""

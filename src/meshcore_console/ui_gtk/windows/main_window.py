@@ -57,8 +57,6 @@ class MainWindow(Adw.ApplicationWindow):
         # Phase 1: show loading screen immediately
         self._loading_screen = LoadingScreen(title="MeshCore Console", status="Loading...")
         self._content_stack = Gtk.Stack.new()
-        self._content_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self._content_stack.set_transition_duration(300)
         self._content_stack.add_named(self._loading_screen, "loading")
         self._content_stack.set_visible_child_name("loading")
         self.set_content(self._content_stack)
@@ -110,6 +108,9 @@ class MainWindow(Adw.ApplicationWindow):
 
         self._content_stack.add_named(self._toast_overlay, "main")
         self._content_stack.set_visible_child_name("main")
+        # Reveal the Analyzer immediately. Keep fades for later screen changes.
+        self._content_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self._content_stack.set_transition_duration(300)
 
         self._wire_keyboard_shortcuts()
         # Wire signal-driven event flow: notify → schedule_pump → events-available

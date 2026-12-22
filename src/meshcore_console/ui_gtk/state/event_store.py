@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
+from itertools import islice
 
 from gi.repository import GLib, GObject
 
@@ -19,7 +20,7 @@ class UiEventStore(GObject.Object):
     def __init__(self, service: MeshcoreService) -> None:
         super().__init__()
         self._service = service
-        self._events: deque[tuple[int, MeshEventDict]] = deque(maxlen=500)
+        self._events: deque[MeshEventDict] = deque(maxlen=500)
         self._seq = 0
         self._pump_scheduled = False
 
@@ -36,7 +37,7 @@ class UiEventStore(GObject.Object):
         events = self._service.poll_events(limit=100)
         for event in events:
             self._seq += 1
-            self._events.append((self._seq, event))
+            self._events.append(event)
         if events:
             self.emit("events-available")
         if len(events) >= 100:
@@ -49,7 +50,7 @@ class UiEventStore(GObject.Object):
         events = self._service.poll_events(limit=limit)
         for event in events:
             self._seq += 1
-            self._events.append((self._seq, event))
+            self._events.append(event)
         if events:
             self.emit("events-available")
         return events
@@ -57,10 +58,10 @@ class UiEventStore(GObject.Object):
     def recent(self, limit: int = 50) -> list[MeshEventDict]:
         if limit <= 0:
             return []
-        return [event for _, event in list(self._events)[-limit:]]
+        items = list(islice(reversed(self._events), min(limit, len(self._events))))
+        items.reverse()
+        return items
 
     def since(self, cursor: int, limit: int = 100) -> tuple[int, list[MeshEventDict]]:
-        items = [event for seq, event in self._events if seq > cursor]
-        if len(items) > limit:
-            items = items[-limit:]
-        return self._seq, items
+        # Sequence numbers are contiguous, even when the oldest events expire.
+        return self._seq, self.recent(min(self._seq - cursor, limit))

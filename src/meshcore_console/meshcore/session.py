@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import gc
+from functools import cache
 import inspect
 import logging
 import queue
@@ -808,12 +809,14 @@ class OpenHopCoreSession:
         }
 
     @staticmethod
+    @cache
     def _get_openhop_version() -> str:
-        try:
-            import openhop_core
+        # The header reads status before the radio worker starts.
+        from importlib.metadata import PackageNotFoundError, version
 
-            return openhop_core.__version__
-        except Exception:
+        try:
+            return version("openhop-core")
+        except PackageNotFoundError:
             return "unknown"
 
     @property

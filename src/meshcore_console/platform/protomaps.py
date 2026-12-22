@@ -11,7 +11,6 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-from urllib.request import Request, urlopen
 
 from pmtiles.reader import MmapSource, Reader
 from pmtiles.tile import Compression, TileType, zxy_to_tileid
@@ -26,6 +25,8 @@ ATTRIBUTION = "Protomaps · © OpenStreetMap contributors"
 
 
 def latest_build():
+    from urllib.request import Request, urlopen
+
     with urlopen(
         Request(BUILDS, headers={"User-Agent": "meshcore-uconsole/1 (offline map extract)"}),
         timeout=20,
@@ -42,6 +43,8 @@ def latest_build():
 
 
 def remote_reader(url, cancelled):
+    from urllib.request import Request, urlopen
+
     @lru_cache(maxsize=48)
     def read(offset, length):
         if cancelled():
@@ -341,6 +344,8 @@ class HostedTiles:
         data = self._disk_cache.get(zoom, x, y)
         if data is not None:
             return render_tile(gzip.decompress(data))
+
+        from urllib.request import Request, urlopen
 
         query = urlencode({"key": self._key})
         request = Request(

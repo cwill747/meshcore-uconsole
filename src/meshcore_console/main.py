@@ -1,16 +1,23 @@
 from __future__ import annotations
 
-import argparse
 import os
-import asyncio
-import importlib.metadata
-import traceback
+import sys
 
 
 def main() -> int:
     # Everything the app writes is private: identity seed, database (channel
     # secrets, repeater passwords, messages), logs and log exports.
     os.umask(0o077)
+    if len(sys.argv) == 1:
+        from meshcore_console.app import run
+
+        return run()
+
+    import argparse
+    import asyncio
+    import importlib.metadata
+    import traceback
+
     parser = argparse.ArgumentParser(
         prog="meshcore-console",
         description="MeshCore console — GUI and headless CLI",

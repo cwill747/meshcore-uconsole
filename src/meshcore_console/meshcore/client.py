@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib.util
 import concurrent.futures
 import logging
 import secrets
@@ -48,7 +49,7 @@ from meshcore_console.meshcore.discovery import (
 )
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
 from meshcore_console.meshcore.operations import strip_cli_tag
-from meshcore_console.meshcore.packet_codec import repair_utf8
+from meshcore_console.meshcore.text import repair_utf8
 from meshcore_console.meshcore.packet_store import PacketStore
 from meshcore_console.meshcore.repeater_store import RepeaterPasswordStore
 from meshcore_console.meshcore.session import OpenHopCoreSession
@@ -223,15 +224,10 @@ class MeshcoreClient(MeshcoreService):
         self._loop: asyncio.AbstractEventLoop | None = None
         self._loop_thread: threading.Thread | None = None
 
-        if require_openhop:
-            try:
-                import openhop_core  # noqa: F401
-
-                self._openhop_available = True
-            except ImportError:
-                self._openhop_available = False
-        else:
-            self._openhop_available = True
+        # Importing the full driver belongs on the connection worker.
+        self._openhop_available = (
+            not require_openhop or importlib.util.find_spec("openhop_core") is not None
+        )
 
         self._radio_error_handler = install_radio_error_handler(self._on_radio_error)
 

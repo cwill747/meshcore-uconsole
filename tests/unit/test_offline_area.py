@@ -68,7 +68,7 @@ def test_extract_rejects_full_planet_response_before_reading(monkeypatch):
         assert request.get_header("Range") == "bytes=0-126"
         return nullcontext(SimpleNamespace(status=200))
 
-    monkeypatch.setattr(protomaps, "urlopen", server)
+    monkeypatch.setattr("urllib.request.urlopen", server)
     with pytest.raises(ValueError, match="byte range"):
         protomaps.remote_reader("https://example.org/planet.pmtiles", lambda: False).header()
 
@@ -102,7 +102,7 @@ def test_hosted_tiles_use_key_once_and_stop_offline(monkeypatch, tmp_path):
         calls.append(target.path)
         return io.BytesIO(VectorSource().get(2, 1, 1))
 
-    monkeypatch.setattr(protomaps, "urlopen", serve)
+    monkeypatch.setattr("urllib.request.urlopen", serve)
     hosted = protomaps.HostedTiles("test&key", lambda *_: pytest.fail("unexpected error"))
     assert hosted.get_tile(2, 1, 1).startswith(b"\x89PNG")
     assert hosted.get_tile(2, 1, 1).startswith(b"\x89PNG")
@@ -180,13 +180,13 @@ def test_download_reuses_browsed_vector_after_restart(tmp_path, monkeypatch):
 
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr(
-        protomaps, "urlopen", lambda *_a, **_kw: io.BytesIO(VectorSource().get(0, 0, 0))
+        "urllib.request.urlopen", lambda *_a, **_kw: io.BytesIO(VectorSource().get(0, 0, 0))
     )
     hosted = protomaps.HostedTiles("test", lambda *_: pytest.fail("online error"))
     tile = hosted.get_tile(0, 0, 0)
     assert tile
     hosted.stop()
-    monkeypatch.setattr(protomaps, "urlopen", lambda *_a, **_kw: pytest.fail("network used"))
+    monkeypatch.setattr("urllib.request.urlopen", lambda *_a, **_kw: pytest.fail("network used"))
     assert (
         protomaps.HostedTiles("test", lambda *_: pytest.fail("cache error")).get_tile(0, 0, 0)
         == tile
