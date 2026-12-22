@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## v1.16.2 (2026-12-21)
+
+### Fixed
+
+- Stop the previous tab from flashing back into focus when switching pages or opening Settings with Ctrl+6 (#147).
+
 ## v1.16.1 (2026-12-21)
 
 ### Performance
