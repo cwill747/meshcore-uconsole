@@ -5,16 +5,13 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from typing import TYPE_CHECKING
 
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 
 from gi.repository import Gdk, GLib, Gtk, Pango
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
