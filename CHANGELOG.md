@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## v1.16.0 (2026-12-21)
+
+### Added
+
+- Schedule adverts, choose the number of bytes per hop, and inspect region matches in the packet analyzer (#135).
+- Filter incoming adverts and review pending contacts before adding them (#136).
+- Tune the SX1262 radio and optionally enable client repeat on supported frequencies (#137).
+- Control telemetry replies independently of location sharing in adverts (#138).
+- Click a message to inspect its packet, signal, route and region details alongside the conversation (#139).
+
+### Fixed
+
+- Long channel names fit in the region dialog (#140).
+- Peer list refreshes release old rows and node badges, fixing memory growth during long sessions (#141).
+
+### Changed
+
+- Require openhop-core 1.1.4 or later for forwarded ACK handling (#142).
+- Show the analyzer sooner, preload the other tabs and update only changed peer rows (#143).
+
 ## v1.15.0 (2026-12-18)
 
 ### Feat
