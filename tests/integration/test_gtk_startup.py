@@ -231,3 +231,38 @@ def test_single_arrivals_retire_old_rows_and_their_day_separator(analyzer, monke
     assert len(analyzer._rows) == len(analyzer._visible_ids) == 180
     assert analyzer._stream.get_selected_row() is first
     assert nodes(analyzer) == [f"station-{i}" for i in range(204, 24, -1)]
+
+
+def test_navigation_does_not_reactivate_the_previous_tab(monkeypatch):
+    Adw.init()
+    monkeypatch.setattr(MainWindow, "_autoconnect", lambda self: False)
+    window = MainWindow(application=None, service=MockMeshcoreClient())
+    try:
+        drain()
+        buttons = window._nav_buttons
+        toggles = []
+        pages = []
+        for name, button in buttons.items():
+            button.connect("toggled", lambda b, tab=name: toggles.append((tab, b.get_active())))
+        window._stack.connect(
+            "notify::visible-child-name",
+            lambda stack, _: pages.append(stack.get_visible_child_name()),
+        )
+        buttons["analyzer"].emit("clicked")
+        assert not toggles and not pages
+        buttons["peers"].emit("clicked")
+        window.navigate_to("messages")
+        assert toggles == [
+            ("analyzer", False),
+            ("peers", True),
+            ("peers", False),
+            ("messages", True),
+        ]
+        assert window._on_key_pressed(None, Gdk.KEY_6, 0, Gdk.ModifierType.CONTROL_MASK)
+        assert not any(button.get_active() for button in buttons.values())
+        assert pages == ["peers", "messages", "settings"]
+        buttons["messages"].emit("clicked")
+        assert pages[-1] == "messages"
+        assert buttons["messages"].get_active()
+    finally:
+        window.destroy()
