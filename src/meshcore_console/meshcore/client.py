@@ -1561,7 +1561,8 @@ class MeshcoreClient(MeshcoreService):
         if (
             result.get("reason") == "Command response timeout"
             and re.fullmatch(
-                r"ver|clock|gps( advert| period)?|powersaving|get [a-zA-Z0-9_.-]+", command.strip()
+                r"ver|clock|gps( advert| period| fix)?|powersaving|get [a-zA-Z0-9_.-]+",
+                command.strip(),
             )
             and self.get_repeater_login_state(peer_name) is login
         ):

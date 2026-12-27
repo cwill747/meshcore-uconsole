@@ -532,6 +532,8 @@ class MockMeshcoreClient(MeshcoreService):
         what, _, value = rest.partition(" ")
         if what == "setloc":
             self._mock_repeater_settings |= {"lat": "51.340512", "lon": "12.374820"}
+        elif what == "fix":
+            return "> Fix (9 sat): 51.340512, 12.374820"
         elif what in ("on", "off"):
             gps[""] = what
         elif value:

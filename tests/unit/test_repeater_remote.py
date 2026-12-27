@@ -332,7 +332,7 @@ def test_gps_and_power_reads_retry_but_their_writes_do_not(tmp_path, monkeypatch
         return {"success": False, "reason": "Command response timeout"}
 
     monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
-    reads = ["gps", "gps advert", "gps period", "powersaving"]
+    reads = ["gps", "gps advert", "gps period", "gps fix", "powersaving"]
     writes = ["gps on", "gps advert none", "gps period 0", "powersaving on", "gps setloc"]
     for command in reads + writes:
         client.send_repeater_command("Bergblick", command)

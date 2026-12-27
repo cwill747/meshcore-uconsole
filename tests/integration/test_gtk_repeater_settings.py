@@ -164,7 +164,7 @@ def test_saving_the_gps_position_keeps_typed_coordinates(form) -> None:
     assert lon.widget.get_text() == "12.374820" and lon.change() is None
 
 
-@pytest.mark.parametrize("lost", ["gps setloc", "get lon"])
+@pytest.mark.parametrize("lost", ["set lon 12.374820", "get lon"])
 def test_an_unconfirmed_position_must_be_loaded_before_apply(form, monkeypatch, lost) -> None:
     """The old coordinates may be gone: putting them back must not be "unchanged"."""
     service, tab, groups = form

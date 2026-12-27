@@ -269,16 +269,6 @@ def test_gps_switch_is_sent_last() -> None:
     assert rs.in_sending_order(changes) == changes[::-1]
 
 
-@pytest.mark.parametrize("status", [OLD_FIX, "> on, active, 9 sats 5s ago, continuous"])
-def test_gps_position_is_saved_and_read_back(status: str) -> None:
-    run, _ = _runner(
-        {"gps": status, "gps setloc": "ok", "get lat": "> 51.3397", "get lon": "> 12.3731"}
-    )
-    saved = rs.save_gps_position(run)
-    assert saved.position == ("51.3397", "12.3731")
-    assert "51.3397" in saved.note
-
-
 @pytest.mark.parametrize("status", [OLD_NO_FIX, NEW_NO_FIX, "off", "> off, continuous", None])
 def test_gps_position_is_not_saved_without_a_fix(status: str | None) -> None:
     run, sent = _runner({"gps": status})
@@ -290,31 +280,6 @@ def test_a_value_left_alone_never_blocks_apply() -> None:
     """Firmware reports values it would refuse: 255 = "same as flood.max"."""
     assert rs.changed_value(rs.BY_KEY["flood.max.unscoped"], "255", "255") is None
     assert rs.changed_value(rs.BY_KEY["advert.interval"], "2", "2") is None
-
-
-def test_an_old_gps_position_is_saved_only_when_accepted() -> None:
-    replies = {"gps": NEW_FIX, "gps setloc": "OK", "get lat": "> 51.3", "get lon": "> 12.3"}
-    run, sent = _runner(replies)
-    saved = rs.save_gps_position(run)
-    assert (saved.position, saved.fix_age) == (None, "2h")
-    assert sent == ["gps"]
-    assert rs.save_gps_position(run, accepted_age="2h").position == ("51.3", "12.3")
-    # the question stayed open meanwhile: ask again about the older position
-    assert rs.save_gps_position(run, accepted_age="59m").fix_age == "2h"
-
-
-@pytest.mark.parametrize("lost", ["gps", "gps setloc", "get lat", "get lon"])
-def test_a_connection_lost_while_saving_the_position(lost: str) -> None:
-    replies = {"gps": OLD_FIX, "gps setloc": "ok", "get lat": "> 51.3", "get lon": "> 12.3"}
-
-    def run(command: str) -> dict:
-        if command == lost:
-            raise TimeoutError
-        return {"success": True, "response_text": replies[command]}
-
-    saved = rs.save_gps_position(run)
-    assert saved.position is None
-    assert saved.unconfirmed is (lost != "gps")  # before the write, nothing changed
 
 
 def test_hiding_the_position_works_without_gps() -> None:
@@ -377,3 +342,92 @@ def test_a_lost_connection_counts_as_no_reply() -> None:
 )
 def test_passwords_stay_out_of_events(command: str, reply: str | None, shown: tuple) -> None:
     assert rs.redact(command, reply) == shown
+
+
+class FakeRepeater:
+    """A repeater's GPS commands. ``cache`` is what "gps setloc" copies: firmware
+    fills it from the receiver at an interval, so it can lag behind the fix."""
+
+    def __init__(self, status: str, cache: tuple[str, str] = ("51.3", "12.3")) -> None:
+        self.status, self.cache = status, cache
+        self.saved = {"lat": "48.1", "lon": "11.5"}
+        self.sent: list[str] = []
+        self.lost = ""
+
+    def __call__(self, command: str) -> dict:
+        self.sent.append(command)
+        if command == self.lost:
+            raise TimeoutError
+        verb, _, rest = command.partition(" ")
+        if command == "gps":
+            reply = self.status
+        elif command == "gps fix":
+            reply = "> Fix 2h ago (9 sat): 51.300000, 12.300000"
+        elif command == "gps setloc":
+            self.saved = dict(zip(("lat", "lon"), self.cache, strict=True))
+            reply = "ok"
+        elif verb == "set":
+            key, value = rest.split(" ")
+            self.saved[key] = value
+            reply = "OK"
+        else:
+            reply = f"> {self.saved[rest]}"
+        return {"success": True, "response_text": reply}
+
+
+NEW_FRESH = "> on, active, 9 sats 5s ago, continuous"
+
+
+@pytest.mark.parametrize("status", [OLD_FIX, NEW_FRESH])
+def test_gps_position_is_saved_and_read_back(status: str) -> None:
+    repeater = FakeRepeater(status)
+    saved = rs.save_gps_position(repeater)
+    assert [float(v) for v in saved.position] == [51.3, 12.3]
+    assert [float(v) for v in repeater.saved.values()] == [51.3, 12.3]
+
+
+@pytest.mark.parametrize("status", [OLD_FIX, NEW_FRESH])
+def test_a_position_not_ready_yet_never_replaces_the_saved_one(status: str) -> None:
+    repeater = FakeRepeater(status, cache=("0.0", "0.0"))
+    saved = rs.save_gps_position(repeater)
+    if status == OLD_FIX:  # put back
+        assert repeater.saved == {"lat": "48.1", "lon": "11.5"}
+        assert (saved.position, saved.unconfirmed) == (None, False)
+        repeater = FakeRepeater(status, cache=("0.0", "0.0"))
+        repeater.lost = "set lon 11.5"
+        assert rs.save_gps_position(repeater).unconfirmed
+    else:  # taken from the receiver, not from the cache
+        assert "gps setloc" not in repeater.sent
+        assert float(repeater.saved["lat"]) == 51.3
+
+
+def test_an_old_gps_position_is_saved_only_when_accepted() -> None:
+    repeater = FakeRepeater(NEW_FIX)
+    saved = rs.save_gps_position(repeater)
+    assert (saved.position, saved.fix_age, repeater.sent) == (None, "2h", ["gps"])
+    assert rs.save_gps_position(repeater, accepted_age="2h").position is not None
+    # the question stayed open meanwhile: ask again about the older position
+    assert rs.save_gps_position(repeater, accepted_age="59m").fix_age == "2h"
+
+
+@pytest.mark.parametrize(
+    ("status", "lost", "unconfirmed"),
+    [
+        (OLD_FIX, "gps", False),
+        (OLD_FIX, "gps setloc", True),
+        (NEW_FRESH, "gps fix", False),  # nothing written yet
+        (NEW_FRESH, "set lat 51.300000", True),
+        (NEW_FRESH, "set lon 12.300000", True),
+        (NEW_FRESH, "get lon", True),
+    ],
+)
+def test_a_connection_lost_while_saving_the_position(status, lost, unconfirmed) -> None:
+    repeater = FakeRepeater(status)
+    repeater.lost = lost
+    saved = rs.save_gps_position(repeater)
+    assert (saved.position, saved.unconfirmed) == (None, unconfirmed)
+
+
+def test_an_endless_number_is_out_of_range_not_a_crash() -> None:
+    with pytest.raises(ValueError):
+        rs.validate(rs.BY_KEY["tx"], "9" * 310)

@@ -541,18 +541,29 @@ def _minutes(age: str) -> int:
 
 
 def save_gps_position(send: RunCommand, accepted_age: str = "") -> SavedPosition:
-    """Make the repeater's GPS position its saved one.  Firmware saves whatever
-    it has, also without a fix or hours after one, so look at that first.
-    ``accepted_age`` is the ``fix_age`` the user has agreed to."""
+    """Make the repeater's GPS position its saved one, if it has a current one or
+    one no older than ``accepted_age``, the ``fix_age`` the user has agreed to.
 
-    def run(command: str) -> dict:
+    "gps setloc" alone won't do: it saves a copy that firmware refreshes at an
+    interval, 0,0 until the first time, and answers OK either way."""
+
+    def ask(command: str) -> str | None:
         try:
-            return send(command)
-        except (TimeoutError, RuntimeError):  # the write may have gone through
-            return {}
+            reply = send(command)
+        except (TimeoutError, RuntimeError):  # a write may have gone through
+            return None
+        return reply.get("response_text") if reply.get("success") else None
 
-    reply = run("gps")
-    status = reply.get("response_text") if reply.get("success") else None
+    def saved_now() -> tuple[str, str] | None:
+        values = [parse_get_reply(ask(f"get {key}")) for key in ("lat", "lon")]
+        lat, lon = (v if isinstance(v, str) else None for v in values)
+        return (lat, lon) if lat and lon else None
+
+    def write(position: tuple[str, str]) -> bool:
+        return all(set_succeeded(ask(f"set {k} {v}")) for k, v in zip(("lat", "lon"), position))
+
+    lost = SavedPosition("Not confirmed; Load Identity & location to check.", unconfirmed=True)
+    status = ask("gps")
     if status is None:
         return SavedPosition("No reply; nothing was saved.")
     if parse_value(BY_KEY["gps"], status) != "on":
@@ -562,17 +573,39 @@ def save_gps_position(send: RunCommand, accepted_age: str = "") -> SavedPosition
     age = re.search(r"sats (\d+[mh]) ago", status)  # v1.19; before, only a current fix counts
     if age and _minutes(age[1]) > _minutes(accepted_age):
         return SavedPosition("Nothing was saved.", fix_age=age[1])
-    reply = run("gps setloc")
-    if not reply.get("success"):
-        return SavedPosition("No reply; Load Identity & location to check.", unconfirmed=True)
-    if not set_succeeded(reply.get("response_text")):
-        return SavedPosition(reply.get("response_text") or "Not saved.")
-    saved = read_settings(run, ["lat", "lon"]).values
-    if len(saved) < 2:
-        note = "Saved, but not read back; Load Identity & location to see it."
-        return SavedPosition(note, unconfirmed=True)
-    position = (saved["lat"], saved["lon"])
-    return SavedPosition(f"Saved position: {', '.join(position)}", position)
+
+    if status.startswith("> "):  # v1.19 tells the receiver's own position
+        fix = re.search(r": (-?\d+\.\d+), (-?\d+\.\d+)$", ask("gps fix") or "")
+        if fix is None:
+            return SavedPosition("GPS did not report a position; nothing was saved.")
+        position = (fix[1], fix[2])
+        if not write(position):
+            return lost
+        saved = saved_now()
+        if saved is None or not _same_place(saved, position):
+            return lost
+    else:
+        before = saved_now()
+        if before is None:
+            return SavedPosition("No reply; nothing was saved.")
+        if not set_succeeded(ask("gps setloc")):
+            return lost
+        saved = saved_now()
+        if saved is None:
+            return lost
+        if _same_place(saved, ("0", "0")):
+            if not write(before):
+                return lost
+            return SavedPosition("GPS has no position yet; the saved one was kept.")
+    return SavedPosition(f"Saved position: {', '.join(saved)}", saved)
+
+
+def _same_place(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    """Within some 10 m: firmware rounds what it stores."""
+    try:
+        return all(abs(float(x) - float(y)) < 1e-4 for x, y in zip(a, b))
+    except ValueError:
+        return False
 
 
 def redact(command: str, reply: str | None) -> tuple[str, str | None]:
@@ -633,7 +666,7 @@ def _number(setting: RepeaterSetting, text: str) -> float:
         raise ValueError(
             "Must be a whole number" if setting.kind == "int" else "Must be a number"
         ) from exc
-    if not math.isfinite(number):  # NaN passes every range check
+    if isinstance(number, float) and not math.isfinite(number):  # NaN passes every range check
         raise ValueError("Must be a number")
     if setting.zero_is_off and number == 0:
         return number
