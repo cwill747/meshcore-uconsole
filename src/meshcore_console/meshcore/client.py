@@ -386,7 +386,8 @@ class MeshcoreClient(MeshcoreService):
                 old, self._session = self._session, self._new_session()
                 self._shutdown_loop()
                 # What came in meanwhile was acknowledged: poll_events() stores it.
-                self._event_buffer.extend(old.drain_events(max_items=1000))
+                while events := old.drain_events(max_items=1000):
+                    self._event_buffer.extend(events)
                 old.close()
         self._connected = False
         self._repeater_sessions.clear()

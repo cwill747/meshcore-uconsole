@@ -189,11 +189,14 @@ def test_a_message_that_arrives_while_disconnecting_is_stored(tmp_path, monkeypa
 
     class Node:
         def stop(self) -> None:
+            for _ in range(2500):  # a busy mesh, and an hour at the prompt
+                session._event_queue.put({"type": "raw_packet", "data": {}})
             data = {"sender_name": "Bob", "message_text": "just in time", "txt_type": 0}
             session._event_queue.put({"type": "mesh.message.new", "data": data})
 
     session._node = Node()
     client.disconnect()
-    client.poll_events()
+    while client.poll_events():
+        pass
     assert [m.body for m in client.list_messages()] == ["just in time"]
     assert [m.body for m in client._message_store.get_all()] == ["just in time"]
