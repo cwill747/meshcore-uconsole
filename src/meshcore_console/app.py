@@ -66,6 +66,8 @@ class MeshcoreApplication(Adw.Application):
 
     def do_shutdown(self) -> None:
         self.service.disconnect()
+        while self.service.poll_events():  # stores the messages that came in last
+            pass
         Adw.Application.do_shutdown(self)
 
     def do_activate(self) -> None:

@@ -368,3 +368,18 @@ def test_unexpected_errors_stay_out_of_stdout(client, monkeypatch, capsys) -> No
     assert run(monkeypatch, "Relay 2", "ver") == 1
     out, err = capsys.readouterr()
     assert out == "" and "no radio" in err
+
+
+def test_messages_are_stored_before_and_after_the_disconnect(client, monkeypatch) -> None:
+    typed = "exit\n"
+    assert run(monkeypatch, "Relay 2", typed=typed) == 0
+    assert client.calls[-4:] == ["logout", "poll", "disconnect", "poll"]
+
+
+def test_a_failing_store_still_frees_the_radio(client, monkeypatch) -> None:
+    def fail() -> list[dict]:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(client, "poll_events", fail)
+    assert run(monkeypatch, "Relay 2", typed="exit\n") == 1
+    assert client.calls[-1] == "disconnect"
