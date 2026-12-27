@@ -359,6 +359,10 @@ def test_a_password_change_leaves_no_password_in_the_events(tmp_path, monkeypatc
 def test_a_password_echo_that_arrives_late_is_hidden(tmp_path, monkeypatch) -> None:
     client, _ = _client(tmp_path, monkeypatch, {})
     data = {"peer_name": "Bergblick", "txt_type": 1, "message_text": "a1|password now: hunter2"}
-    client._process_message_event(data, "mesh.message.new")
-    shown = [e["data"] for e in client._event_buffer if e["data"].get("late")]
-    assert [d["response_text"] for d in shown] == ["***"]
+    late = [{"type": "mesh.message.new", "data": data}]
+    monkeypatch.setattr(client._session, "drain_events", lambda max_items: late, raising=False)
+    events = client.poll_events()  # what the Analyzer and the console get
+    late.clear()
+    events += client.poll_events()
+    assert [e["data"]["response_text"] for e in events if e["data"].get("late")] == ["***"]
+    assert "hunter2" not in repr(events) + repr(client._event_history)

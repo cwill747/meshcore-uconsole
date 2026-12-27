@@ -1085,7 +1085,7 @@ class SettingsTab(_RemoteTab):
         fields["lon"].widget.set_text(f"{position[1]:.6f}")
         identity.note.set_text("Position filled in; Apply sends it.")
 
-    def _save_gps_position(self, accept_old: bool = False, bound: tuple | None = None) -> None:
+    def _save_gps_position(self, accepted_age: str = "", bound: tuple | None = None) -> None:
         def done(result: rs.SavedPosition) -> None:
             self._gps.note.set_text(result.note)
             self._note.set_text("")
@@ -1102,13 +1102,13 @@ class SettingsTab(_RemoteTab):
                     f"GPS last had a position {result.fix_age} ago. If the repeater has moved "
                     "since, it is wrong.",
                     "Save",
-                    lambda: self._save_gps_position(accept_old=True, bound=now),
+                    lambda: self._save_gps_position(result.fix_age, now),
                 )
 
         self._start(
             "Saving the GPS position...",
             lambda peer: rs.save_gps_position(
-                lambda c: self._service.send_repeater_command(peer, c), accept_old
+                lambda c: self._service.send_repeater_command(peer, c), accepted_age
             ),
             done,
             bound,

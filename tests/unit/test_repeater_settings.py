@@ -298,7 +298,23 @@ def test_an_old_gps_position_is_saved_only_when_accepted() -> None:
     saved = rs.save_gps_position(run)
     assert (saved.position, saved.fix_age) == (None, "2h")
     assert sent == ["gps"]
-    assert rs.save_gps_position(run, accept_old=True).position == ("51.3", "12.3")
+    assert rs.save_gps_position(run, accepted_age="2h").position == ("51.3", "12.3")
+    # the question stayed open meanwhile: ask again about the older position
+    assert rs.save_gps_position(run, accepted_age="59m").fix_age == "2h"
+
+
+@pytest.mark.parametrize("lost", ["gps", "gps setloc", "get lat", "get lon"])
+def test_a_connection_lost_while_saving_the_position(lost: str) -> None:
+    replies = {"gps": OLD_FIX, "gps setloc": "ok", "get lat": "> 51.3", "get lon": "> 12.3"}
+
+    def run(command: str) -> dict:
+        if command == lost:
+            raise TimeoutError
+        return {"success": True, "response_text": replies[command]}
+
+    saved = rs.save_gps_position(run)
+    assert saved.position is None
+    assert saved.unconfirmed is (lost != "gps")  # before the write, nothing changed
 
 
 def test_hiding_the_position_works_without_gps() -> None:

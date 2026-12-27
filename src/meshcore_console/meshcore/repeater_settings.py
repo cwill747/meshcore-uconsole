@@ -535,9 +535,22 @@ class SavedPosition:
     unconfirmed: bool = False  # sent, but not read back: the old one may be gone
 
 
-def save_gps_position(run: RunCommand, accept_old: bool = False) -> SavedPosition:
+def _minutes(age: str) -> int:
+    """ "12m" / "2h" as minutes; nothing accepted is less than any of them."""
+    return int(age[:-1]) * (60 if age[-1] == "h" else 1) if age else -1
+
+
+def save_gps_position(send: RunCommand, accepted_age: str = "") -> SavedPosition:
     """Make the repeater's GPS position its saved one.  Firmware saves whatever
-    it has, also without a fix or hours after one, so look at that first."""
+    it has, also without a fix or hours after one, so look at that first.
+    ``accepted_age`` is the ``fix_age`` the user has agreed to."""
+
+    def run(command: str) -> dict:
+        try:
+            return send(command)
+        except (TimeoutError, RuntimeError):  # the write may have gone through
+            return {}
+
     reply = run("gps")
     status = reply.get("response_text") if reply.get("success") else None
     if status is None:
@@ -547,7 +560,7 @@ def save_gps_position(run: RunCommand, accept_old: bool = False) -> SavedPositio
     if "no fix" in status or "sats" not in status:
         return SavedPosition("GPS has no position yet; nothing was saved.")
     age = re.search(r"sats (\d+[mh]) ago", status)  # v1.19; before, only a current fix counts
-    if age and not accept_old:
+    if age and _minutes(age[1]) > _minutes(accepted_age):
         return SavedPosition("Nothing was saved.", fix_age=age[1])
     reply = run("gps setloc")
     if not reply.get("success"):

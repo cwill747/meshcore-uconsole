@@ -856,6 +856,18 @@ class MeshcoreClient(MeshcoreService):
         while self._event_buffer:  # popleft is atomic; extend()+clear() lost appends
             events.append(self._event_buffer.popleft())
 
+        # A repeater echoes a changed admin password.  When that comes too late
+        # for its command it is an event like any message: hide it before the
+        # history, the Analyzer or the console see it.
+        for event in events:
+            data = event.get("data")
+            if isinstance(data, dict) and data.get("txt_type") == TXT_TYPE_CLI_DATA:
+                for key in ("message_text", "payload_text", "text"):
+                    if data.get(key):
+                        text = str(data[key])
+                        if redact("", strip_cli_tag(text))[1] == "***":
+                            data[key] = "***"
+
         # Enrich packet events with sender names before processing/persisting
         self._enrich_sender_names(events)
 
@@ -1277,7 +1289,7 @@ class MeshcoreClient(MeshcoreService):
                     "data": {
                         "peer_name": sender_name,
                         "late": True,
-                        "response_text": redact("", strip_cli_tag(message_text))[1],
+                        "response_text": strip_cli_tag(message_text),
                     },
                 }
             )
