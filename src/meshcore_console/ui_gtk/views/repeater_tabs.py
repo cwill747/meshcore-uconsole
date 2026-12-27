@@ -1081,18 +1081,26 @@ class SettingsTab(_RemoteTab):
         if not identity.loaded:  # Load would replace what this fills in
             identity.note.set_text("Load first.")
             return
+        lat, lon = (
+            next(f for f in identity.fields if f.setting.key == key) for key in ("lat", "lon")
+        )
+        before = lat.text(), lon.text()
 
         def done(result: dict) -> None:
             self._note.set_text("")
             text = result.get("response_text") if result.get("success") else None
             try:
-                lat, lon, age = rs.parse_gps_fix(text)
+                new_lat, new_lon, age = rs.parse_gps_fix(text)
             except ValueError as exc:
                 identity.note.set_text(str(exc))
                 return
-            fields = {f.setting.key: f for f in identity.fields}
-            fields["lat"].widget.set_text(lat)
-            fields["lon"].widget.set_text(lon)
+            if (lat.text(), lon.text()) != before:
+                identity.note.set_text("You edited the position meanwhile; yours was kept.")
+                return
+            lat.widget.set_text(new_lat)
+            lon.widget.set_text(new_lon)
+            # next to the value: a later "No reply" replaces the note, not this
+            lat.set_result(f"Filled in from GPS, {age} ago" if age else "Filled in from GPS")
             identity.note.set_text(
                 f"Position from {age} ago filled in; if the repeater hasn't moved since, "
                 "Apply sends it."

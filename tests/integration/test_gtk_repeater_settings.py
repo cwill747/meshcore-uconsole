@@ -189,3 +189,36 @@ def test_no_position_leaves_the_fields_alone(form, monkeypatch) -> None:
     tab._use_remote_position()
     assert field(identity, "lat").widget.get_text() == old
     assert "No reply" in identity.note.get_text()
+
+
+def test_a_position_typed_while_waiting_for_gps_is_kept(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    tab.load_group(identity)
+    lat, lon = field(identity, "lat").widget, field(identity, "lon").widget
+    old_lon = lon.get_text()
+
+    def slow(peer: str, command: str) -> dict:
+        lat.set_text("48.1")
+        return {"success": True, "response_text": "> Fix (9 sat): 51.340512, 12.374820"}
+
+    monkeypatch.setattr(service, "send_repeater_command", slow)
+    tab._use_remote_position()
+    assert (lat.get_text(), lon.get_text()) == ("48.1", old_lon)
+    assert "kept" in identity.note.get_text()
+
+
+def test_the_age_of_a_filled_in_position_outlives_a_failed_retry(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    tab.load_group(identity)
+    replies = [
+        {"success": True, "response_text": "> Fix 2h ago (9 sat): 51.300000, 12.300000"},
+        {"success": False, "reason": "Command response timeout"},
+    ]
+    monkeypatch.setattr(service, "send_repeater_command", lambda *_: replies.pop(0))
+    tab._use_remote_position()
+    tab._use_remote_position()
+    assert field(identity, "lat").widget.get_text() == "51.300000"
+    assert "2h ago" in field(identity, "lat").result.get_text()
+    assert "No reply" in identity.note.get_text()
