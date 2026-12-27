@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 # How firmware says no; it has no common form for it.
 REFUSAL = re.compile(
     r"\?\?|unknown|\(?err\b|error|can't |invalid |no custom var|gps (provider|toggle) not found"
-    r"|(board|bridge) not supported",
+    r"|(board|bridge) not supported|null$",
     re.IGNORECASE,
 )
 
@@ -52,7 +52,10 @@ def printable(text: str) -> str:
 
 def _status(text: str) -> None:
     """Progress and problems go to stderr, so stdout holds only replies."""
-    print(printable(text), file=sys.stderr, flush=True)
+    try:
+        print(printable(text), file=sys.stderr, flush=True)
+    except OSError:  # the terminal is gone; the cleanup must go on
+        pass
 
 
 def find_repeater(peers: list[Peer], name: str) -> Peer:
@@ -126,6 +129,12 @@ def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
     return REFUSAL.match(reply) is None
 
 
+def _trimmed(line: str) -> str:
+    """A command without the spaces around it, but for those of a new password."""
+    line = line.lstrip()
+    return line if "password " in line else line.rstrip()
+
+
 def _session(client: MeshcoreClient, peer: Peer) -> None:
     try:
         import readline  # noqa: F401  (gives input() editing and history, kept in memory only)
@@ -134,7 +143,7 @@ def _session(client: MeshcoreClient, peer: Peer) -> None:
     _status("Type a command, or 'exit' to leave.")
     while True:
         try:
-            command = input(f"{printable(peer.display_name)}> ").strip()
+            command = _trimmed(input(f"{printable(peer.display_name)}> "))
         except EOFError:
             print()
             return
@@ -158,8 +167,8 @@ def _login(client: MeshcoreClient, name: str, password: str) -> bool:
     return bool(result.get("is_admin"))
 
 
-def _on_sigterm(_signum: int, _frame: object) -> None:
-    raise SystemExit(143)  # through the cleanup in run()
+def _on_kill(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)  # through the cleanup in run()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -175,13 +184,16 @@ def run(args: argparse.Namespace) -> int:
         name = peer.display_name
         password = None if args.ask_password else client.get_saved_repeater_password(name)
         if password is None:
-            password = read_secret(f"Password for {printable(name)}: ")
+            password = read_secret(f"Password for {printable(name)}: ", strip=False)
     except CliError as exc:
         _status(f"error: {exc}")
         return 1
 
     logged_in = False
-    sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    signal.signal(signal.SIGTERM, _on_kill)
+    if previous[signal.SIGHUP] is not signal.SIG_IGN:  # nohup; else a lost SSH connection
+        signal.signal(signal.SIGHUP, _on_kill)
     try:
         _status("Starting the radio...")
         client.connect()
@@ -194,7 +206,7 @@ def run(args: argparse.Namespace) -> int:
                 "admins. Use --ask-password to enter the admin password."
             )
         _status(f"Logged in to {name}.")
-        command = " ".join(args.repeater_command).strip()
+        command = _trimmed(" ".join(args.repeater_command))
         if command:
             return 0 if _send(client, peer, command) else 1
         _session(client, peer)
@@ -207,8 +219,8 @@ def run(args: argparse.Namespace) -> int:
         return 1
     finally:
         # A second Ctrl+C must not leave the radio's pins held.
-        sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        for signum in previous:
+            signal.signal(signum, signal.SIG_IGN)
         try:
             if logged_in:
                 client.logout_from_repeater(peer.display_name)
@@ -217,5 +229,5 @@ def run(args: argparse.Namespace) -> int:
                 client.disconnect()
                 _store_events(client)
             finally:
-                signal.signal(signal.SIGINT, sigint)
-                signal.signal(signal.SIGTERM, sigterm)
+                for signum, handler in previous.items():
+                    signal.signal(signum, handler)

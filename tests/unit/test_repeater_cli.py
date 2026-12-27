@@ -221,6 +221,7 @@ def test_text_from_the_air_cannot_drive_the_terminal(client, monkeypatch, capsys
         "gps toggle not found",
         "Invalid extra SF config",
         "Board not supported",
+        "null",
     ],
 )
 def test_firmware_refusals_fail(client, monkeypatch, reply) -> None:
@@ -228,7 +229,9 @@ def test_firmware_refusals_fail(client, monkeypatch, reply) -> None:
     assert run(monkeypatch, "Relay 2", "x") == 1
 
 
-@pytest.mark.parametrize("reply", ["OK", "ok", "> off", "off", "(OK - stats reset)", "> Errol"])
+@pytest.mark.parametrize(
+    "reply", ["OK", "ok", "> off", "off", "(OK - stats reset)", "> Errol", "> null"]
+)
 def test_other_replies_succeed(client, monkeypatch, reply) -> None:
     client.replies["x"] = reply
     assert run(monkeypatch, "Relay 2", "x") == 0
@@ -299,13 +302,51 @@ def test_the_radio_is_freed_when_logging_out_fails(client, monkeypatch) -> None:
     assert "disconnect" in client.calls
 
 
-def test_sigterm_frees_the_radio(client, monkeypatch) -> None:
-    before = signal.getsignal(signal.SIGTERM)
-    monkeypatch.setattr(
-        client, "send_repeater_command", lambda *_: signal.raise_signal(signal.SIGTERM)
-    )
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_a_kill_or_lost_terminal_frees_the_radio(client, monkeypatch, name) -> None:
+    signum = getattr(signal, name)
+    before = signal.getsignal(signum)
+    monkeypatch.setattr(client, "send_repeater_command", lambda *_: signal.raise_signal(signum))
     with pytest.raises(SystemExit) as exit_info:
         run(monkeypatch, "Relay 2", "ver")
-    assert exit_info.value.code == 143
+    assert exit_info.value.code == 128 + signum
     assert client.radio_calls[-2:] == ["logout", "disconnect"]
-    assert signal.getsignal(signal.SIGTERM) is before
+    assert signal.getsignal(signum) is before
+
+
+def test_nohup_is_respected(client, monkeypatch) -> None:
+    seen = []
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        monkeypatch.setattr(client, "connect", lambda: seen.append(signal.getsignal(signal.SIGHUP)))
+        run(monkeypatch, "Relay 2", "ver")
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert seen == [signal.SIG_IGN]
+
+
+def test_messages_are_stored_without_a_terminal(client, monkeypatch) -> None:
+    class Gone(io.StringIO):
+        def write(self, _text: str) -> int:
+            raise OSError("Input/output error")
+
+    late = {"late": True, "peer_name": "Hill Top", "response_text": "old"}
+    client.events = [[{"type": "repeater_command_response", "data": late}], [{"type": "x"}]]
+    monkeypatch.setattr(sys, "stderr", Gone())
+    repeater_cli._store_events(client)
+    assert client.events == []
+
+
+def test_spaces_belong_to_a_password(client, monkeypatch) -> None:
+    client.saved = None
+    client.replies = {"password new ": "password now: new ", "ver": "v1"}
+    typed = " old \n  password new \n ver \n exit \n"
+    assert run(monkeypatch, "Relay 2", typed=typed) == 0
+    assert client.radio_calls[1:4] == ["login Relay 2  old ", "password new ", "ver"]
+
+
+def test_unexpected_errors_stay_out_of_stdout(client, monkeypatch, capsys) -> None:
+    client.connect_error = RuntimeError("no radio")
+    assert run(monkeypatch, "Relay 2", "ver") == 1
+    out, err = capsys.readouterr()
+    assert out == "" and "no radio" in err

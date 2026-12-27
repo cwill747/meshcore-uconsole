@@ -48,6 +48,8 @@ def main() -> int:
     from meshcore_console import repeater_cli
     from meshcore_console.radio_cli import _async_main
 
+    # The repeater command prints only the repeater's replies to stdout.
+    out = sys.stderr if args.command == "repeater" else sys.stdout
     try:
         if args.command == "repeater":
             # Not under asyncio.run(): it turns Ctrl+C into a task cancellation,
@@ -57,15 +59,16 @@ def main() -> int:
     except TimeoutError:
         print(
             "error: startup timed out. Run with --debug to see the last startup stage; "
-            "common causes are SPI pin mismatch or radio not responding."
+            "common causes are SPI pin mismatch or radio not responding.",
+            file=out,
         )
         return 1
     except Exception as exc:  # noqa: BLE001
         if getattr(args, "debug", False):
-            print(f"[debug] error: {exc}")
+            print(f"[debug] error: {exc}", file=out)
             traceback.print_exc()
         else:
-            print(f"error: {exc}")
+            print(f"error: {exc}", file=out)
         return 1
     except KeyboardInterrupt:
         return 130
