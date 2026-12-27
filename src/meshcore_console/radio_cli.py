@@ -9,6 +9,7 @@ import os
 import sys
 from typing import Any
 
+from meshcore_console import repeater_cli
 from meshcore_console.meshcore.config import RuntimeRadioConfig, runtime_config_from_settings
 from meshcore_console.meshcore.session import OpenHopCoreSession
 
@@ -66,6 +67,8 @@ def register_subcommands(sub: argparse._SubParsersAction) -> None:  # type: igno
         help="Channel secret key (hex). Leave it out to be asked for it (or pipe it on "
         "stdin): a key on the command line lands in shell history and /proc.",
     )
+
+    repeater_cli.register(sub)
 
     export = sub.add_parser("export-logs", help="Export application logs for bug reports")
     export.add_argument(
@@ -296,10 +299,10 @@ def seed_contacts(session: OpenHopCoreSession) -> None:
             )
 
 
-def read_secret() -> str:
-    """The channel key from a hidden prompt, or from stdin when it is piped."""
+def read_secret(prompt: str = "Channel secret (hex): ") -> str:
+    """A secret from a hidden prompt, or from stdin when it is piped."""
     if sys.stdin.isatty():
-        return getpass.getpass("Channel secret (hex): ").strip()
+        return getpass.getpass(prompt).strip()
     return sys.stdin.readline().strip()
 
 
