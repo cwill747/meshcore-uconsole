@@ -303,6 +303,16 @@ class _RemoteTab(Gtk.Box):
         self._note.set_text(busy_text)
         return True
 
+    def _confirm(self, heading: str, body: str, verb: str, then: Callable[[], None]) -> None:
+        dialog = build_alert_dialog(self.get_root(), heading, body)
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("go", verb)
+        dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", lambda _d, response: then() if response == "go" else None)
+        present_dialog(dialog, self.get_root())
+
 
 def _login_key(state: RepeaterLoginState | None) -> tuple | None:
     """One login: a new one, even with the same rights, is another key."""
@@ -353,20 +363,39 @@ class OverviewTab(_RemoteTab):
         self._clock_btn = _button("Sync clock", self._sync_clock)
         self._clock_btn.set_tooltip_text("Set the repeater's clock to this device's time")
         self._advert_btn = _button("Send advert", self._send_advert)
-        self._advert_btn.set_tooltip_text("The repeater floods an advert now")
-        for button in (self._refresh_btn, self._clock_btn, self._advert_btn):
+        self._advert_btn.set_tooltip_text("The repeater announces itself to the whole mesh now")
+        self._local_advert_btn = _button("Local advert", self._send_local_advert)
+        self._local_advert_btn.set_tooltip_text(
+            "The repeater announces itself to direct neighbours only (zero hop)"
+        )
+        self._clear_btn = _button("Clear stats", self._confirm_clear_stats)
+        self._clear_btn.set_tooltip_text("Set the packet and airtime counters back to zero")
+        self._admin_btns = (
+            self._clock_btn,
+            self._advert_btn,
+            self._local_advert_btn,
+            self._clear_btn,
+        )
+        # Two rows: in one, the buttons nearly fill a 1024 px screen and leave
+        # the repeater's replies no room.
+        self._bar.remove(self._note)
+        for button in (self._refresh_btn, self._clock_btn, self._clear_btn):
             self._bar.append(button)
+        second = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for child in (self._advert_btn, self._local_advert_btn, self._note):
+            second.append(child)
+        self.append(second)
         self._grid = _grid()
         self.append(self._grid)
 
     def set_repeater(self, peer_name: str | None, state: RepeaterLoginState | None) -> None:
         super().set_repeater(peer_name, state)
         admin = state is not None and state.is_admin
-        self._clock_btn.set_visible(admin)
-        self._advert_btn.set_visible(admin)
+        for button in self._admin_btns:
+            button.set_visible(admin)
 
     def _actions(self) -> list[Gtk.Widget]:
-        return [self._refresh_btn, self._clock_btn, self._advert_btn]
+        return [self._refresh_btn, *self._admin_btns]
 
     def _clear(self) -> None:
         clear_children(self._grid)
@@ -415,13 +444,28 @@ class OverviewTab(_RemoteTab):
     def _send_advert(self) -> None:
         self._command("advert")
 
-    def _command(self, command: str) -> None:
+    def _send_local_advert(self) -> None:
+        self._command("advert.zerohop")
+
+    def _confirm_clear_stats(self) -> None:
+        bound = self._binding()
+        self._confirm(
+            "Clear the statistics?",
+            "The repeater's packet and airtime counters go back to zero.",
+            "Clear",
+            lambda: self._command("clear stats", bound),
+        )
+
+    def _command(self, command: str, bound: tuple | None = None) -> None:
         def done(result: dict) -> None:
             text = result.get("response_text") if result.get("success") else None
             self._note.set_text(text or "No reply")
 
         self._start(
-            f"Sending {command}...", lambda p: self._service.send_repeater_command(p, command), done
+            f"Sending {command}...",
+            lambda p: self._service.send_repeater_command(p, command),
+            done,
+            bound,
         )
 
 
@@ -442,7 +486,10 @@ class NeighboursTab(_RemoteTab):
         self._sort.set_tooltip_text("Sort by")
         self._sort.connect("notify::selected", lambda *_a: self._render())
         self._refresh_btn = _button("Refresh", self.load)
+        self._discover_btn = _button("Discover", self._discover)
+        self._discover_btn.set_tooltip_text("The repeater asks others in direct range to answer")
         self._bar.append(self._sort)
+        self._bar.append(self._discover_btn)
         self._bar.append(self._refresh_btn)
 
         scroll = Gtk.ScrolledWindow.new()
@@ -453,8 +500,28 @@ class NeighboursTab(_RemoteTab):
         scroll.set_child(self._list)
         self.append(scroll)
 
+    def set_repeater(self, peer_name: str | None, state: RepeaterLoginState | None) -> None:
+        super().set_repeater(peer_name, state)
+        self._discover_btn.set_visible(state is not None and state.is_admin)
+
     def _actions(self) -> list[Gtk.Widget]:
-        return [self._refresh_btn]
+        return [self._discover_btn, self._refresh_btn]
+
+    def _discover(self) -> None:
+        def done(result: dict) -> None:
+            text = result.get("response_text") if result.get("success") else None
+            asked = rs.set_succeeded(text)
+            self._note.set_text(
+                "Asked; Refresh in half a minute to see who answered."
+                if asked
+                else text or "No reply"
+            )
+
+        self._start(
+            "Asking the repeater to look around...",
+            lambda p: self._service.send_repeater_command(p, "discover.neighbors"),
+            done,
+        )
 
     def _clear(self) -> None:
         self._neighbours = []
@@ -617,10 +684,29 @@ class _Field:
         self.setting = setting
         self.loaded: str | None = None
         self.label = _cell(setting.label)
-        self.label.set_tooltip_text(setting.help or setting.key)
         self.result = _muted("")
         self.widget = self._make_widget()
         self.label.set_mnemonic_widget(self.widget)
+        self.widget.set_hexpand(True)  # keeps the "?" column at the edge
+        self.info = self._make_info()
+        for w in (self.label, self.widget):
+            w.set_tooltip_text(setting.help)
+        self.parts = (self.label, self.widget, self.info, self.result)
+
+    def _make_info(self) -> Gtk.MenuButton:
+        """The hint again, for keyboard and touch, where nothing hovers."""
+        text = _muted(self.setting.help)
+        text.set_size_request(300, -1)
+        text.set_max_width_chars(40)  # or the popover takes the width of the unwrapped text
+        popover = Gtk.Popover()
+        popover.set_child(text)
+        button = Gtk.MenuButton(child=Gtk.Label(label="?"), popover=popover)
+        button.add_css_class("flat")
+        button.set_valign(Gtk.Align.CENTER)
+        button.update_property(
+            [Gtk.AccessibleProperty.LABEL], [f"What does {self.setting.label} do?"]
+        )
+        return button
 
     def _make_widget(self) -> Gtk.Widget:
         s = self.setting
@@ -629,7 +715,9 @@ class _Field:
             switch.set_halign(Gtk.Align.START)
             return switch
         if s.kind == "choice":
-            return Gtk.DropDown.new_from_strings(list(s.choices))
+            dropdown = Gtk.DropDown.new_from_strings(list(s.labels or s.choices))
+            dropdown.set_halign(Gtk.Align.START)
+            return dropdown
         if s.key == "owner.info":
             view = Gtk.TextView()
             view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
@@ -718,6 +806,7 @@ class _Group(Gtk.Box):
         for i, f in enumerate(self.fields):
             self.grid.attach(f.label, 0, 2 * i, 1, 1)
             self.grid.attach(f.widget, 1, 2 * i, 1, 1)
+            self.grid.attach(f.info, 2, 2 * i, 1, 1)
             self.grid.attach(f.result, 1, 2 * i + 1, 1, 1)
         self.append(self.grid)
 
@@ -729,7 +818,7 @@ class _Group(Gtk.Box):
         for f in self.fields:
             f.loaded = None
             f.set_result("")
-            for w in (f.label, f.widget, f.result):
+            for w in f.parts:
                 w.set_visible(True)
 
 
@@ -767,6 +856,18 @@ class SettingsTab(_RemoteTab):
         identity.extra.append(self._advert_check)
         identity.extra.set_visible(True)
 
+        self._gps = next(g for g in self._groups if g.title == rs.GPS)
+        self._setloc_btn = _button("Save GPS position", self._save_gps_position)
+        self._setloc_btn.set_tooltip_text(
+            "Make the repeater's current GPS position its saved latitude and longitude"
+        )
+        self._gps_sync_btn = _button("Sync clock from GPS", self._sync_clock_from_gps)
+        self._gps_sync_btn.set_tooltip_text(
+            "Set the repeater's clock from GPS, at the next fix if it has none now"
+        )
+        self._gps.extra.append(self._setloc_btn)
+        self._gps.extra.append(self._gps_sync_btn)
+
     def _build_admin_password(self) -> Gtk.Box:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -790,7 +891,12 @@ class SettingsTab(_RemoteTab):
         return box
 
     def _actions(self) -> list[Gtk.Widget]:
-        widgets: list[Gtk.Widget] = [self._pw_btn, self._gps_btn]
+        widgets: list[Gtk.Widget] = [
+            self._pw_btn,
+            self._gps_btn,
+            self._setloc_btn,
+            self._gps_sync_btn,
+        ]
         for g in self._groups:
             widgets.append(g.load_btn)
             if g.loaded:
@@ -800,6 +906,7 @@ class SettingsTab(_RemoteTab):
     def _clear(self) -> None:
         for g in self._groups:
             g.reset()
+        self._gps.extra.set_visible(False)
         self._pw1.set_text("")
         self._pw2.set_text("")
 
@@ -809,7 +916,7 @@ class SettingsTab(_RemoteTab):
     # -- load / apply
 
     def load_group(self, group: _Group) -> None:
-        keys = [f.setting.key for f in group.fields if f.setting.kind != "secret"]
+        keys = [f.setting.key for f in group.fields]
 
         def done(result: rs.ReadResult) -> None:
             group.grid.set_visible(True)
@@ -817,16 +924,23 @@ class SettingsTab(_RemoteTab):
                 f.set_result("")
                 key = f.setting.key
                 if key in result.unsupported:
-                    for w in (f.label, f.widget, f.result):
+                    for w in f.parts:
                         w.set_visible(False)
                 elif key in result.values:
                     f.show(result.values[key])
+                    f.set_result(result.details.get(key, ""))
             group.loaded = result.failed is None
             group.apply_btn.set_sensitive(group.loaded)
             if result.failed:
                 group.note.set_text(f"No usable reply for {result.failed}; stopped. Load again.")
             else:
-                group.note.set_text("")
+                no_gps = group is self._gps and "gps" in result.unsupported
+                group.note.set_text("This repeater has no GPS." if no_gps else "")
+                if no_gps:
+                    group.apply_btn.set_sensitive(False)
+                    group.loaded = False
+            if group is self._gps:
+                group.extra.set_visible("gps" in result.values)
             self._note.set_text("")
 
         self._start(
@@ -861,6 +975,7 @@ class SettingsTab(_RemoteTab):
             return
         if group.title == rs.IDENTITY and self._advert_check.get_active():
             changes.append(("advert", "advert"))
+        changes = rs.in_sending_order(changes)
         dangerous = [k for _c, k in changes if k in rs.BY_KEY and rs.BY_KEY[k].dangerous]
         if dangerous:
             self._confirm(
@@ -878,7 +993,11 @@ class SettingsTab(_RemoteTab):
         self, group: _Group, changes: list[tuple[str, str]], bound: tuple | None
     ) -> None:
         by_key = {f.setting.key: f for f in group.fields}
-        sent = {k: c.split(" ", 2)[2] for c, k in changes if c.startswith("set ")}
+        sent = {
+            k: c.removeprefix(rs.set_command(by_key[k].setting, ""))
+            for c, k in changes
+            if k in by_key
+        }
 
         def done(results: list[rs.ApplyResult]) -> None:
             note = ""
@@ -889,11 +1008,13 @@ class SettingsTab(_RemoteTab):
                 elif not r.ok:
                     field.set_result(r.reply, error=True)
                 else:
-                    field.set_result("Saved" if r.reply == "OK" else r.reply)
+                    field.set_result("Saved" if r.reply.upper() == "OK" else r.reply)
                     if field.setting.kind == "secret":
                         field.widget.set_text("")
                     else:
                         field.loaded = sent[r.key]
+                    if r.key == "gps.period" and "gps" not in sent:
+                        by_key["gps"].show("on")  # firmware turns it on
             if len(results) < len(changes):
                 note = "The repeater stopped answering; the rest was not sent."
             group.note.set_text(note)
@@ -920,6 +1041,40 @@ class SettingsTab(_RemoteTab):
         fields["lat"].widget.set_text(f"{position[0]:.6f}")
         fields["lon"].widget.set_text(f"{position[1]:.6f}")
         identity.note.set_text("Position filled in; Apply sends it.")
+
+    def _save_gps_position(self) -> None:
+        def done(result: tuple[str, tuple[str, str] | None]) -> None:
+            note, position = result
+            self._gps.note.set_text(note)
+            self._note.set_text("")
+            if position and self._groups[0].loaded:
+                for f in self._groups[0].fields:
+                    if f.setting.key in ("lat", "lon"):
+                        f.show(position[f.setting.key == "lon"])
+
+        self._start(
+            "Saving the GPS position...",
+            lambda peer: rs.save_gps_position(
+                lambda c: self._service.send_repeater_command(peer, c)
+            ),
+            done,
+        )
+
+    def _sync_clock_from_gps(self) -> None:
+        def done(result: dict) -> None:
+            text = result.get("response_text") if result.get("success") else None
+            self._gps.note.set_text(
+                "The clock follows GPS at its next fix; see Overview."
+                if rs.set_succeeded(text)
+                else text or "No reply"
+            )
+            self._note.set_text("")
+
+        self._start(
+            "Syncing the clock from GPS...",
+            lambda p: self._service.send_repeater_command(p, "gps sync"),
+            done,
+        )
 
     def _change_admin_password(self) -> None:
         bound = self._binding()
@@ -965,13 +1120,3 @@ class SettingsTab(_RemoteTab):
             done,
             bound,
         )
-
-    def _confirm(self, heading: str, body: str, verb: str, then: Callable[[], None]) -> None:
-        dialog = build_alert_dialog(self.get_root(), heading, body)
-        dialog.add_response("cancel", "Cancel")
-        dialog.add_response("go", verb)
-        dialog.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_default_response("cancel")
-        dialog.set_close_response("cancel")
-        dialog.connect("response", lambda _d, response: then() if response == "go" else None)
-        present_dialog(dialog, self.get_root())

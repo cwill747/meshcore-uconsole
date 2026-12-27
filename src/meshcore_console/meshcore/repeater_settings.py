@@ -11,16 +11,19 @@ per-version table.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
 IDENTITY = "Identity & location"
+GPS = "GPS"
 ADVERTS = "Adverts"
 REPEATING = "Repeating"
 TIMING = "Timing"
 RADIO = "Radio"
+POWER = "Power"
 ACCESS = "Access"
-GROUPS = (IDENTITY, ADVERTS, REPEATING, TIMING, RADIO, ACCESS)
+GROUPS = (IDENTITY, GPS, ADVERTS, REPEATING, TIMING, RADIO, POWER, ACCESS)
 
 NAME_FORBIDDEN = "[]\\:,?*"  # firmware isValidName()
 
@@ -31,43 +34,105 @@ class RepeaterSetting:
     label: str
     group: str
     kind: str  # "text" | "int" | "float" | "onoff" | "choice" | "radio" | "secret"
-    help: str = ""
+    help: str  # shown by the "?" next to the setting; from MeshCore's docs/cli_commands.md
     unit: str = ""
     minimum: float | None = None
     maximum: float | None = None
     zero_is_off: bool = False  # 0 is accepted outside [minimum, maximum]
     choices: tuple[str, ...] = ()
+    labels: tuple[str, ...] = ()  # what the form shows for each choice
     max_len: int = 0
     reboot: bool = False  # takes effect after a reboot
     dangerous: bool = False  # a wrong value can make the repeater unreachable
+    get_command: str = ""  # if not "get <key>"
+    set_prefix: str = ""  # if not "set <key>"
+    echoes_value: bool = False  # a successful set answers with the value, not "OK"
+    requires: str = ""  # not asked for when this key is unsupported
+    instead_of: str = ""  # only for firmware that lacks this key
+    min_version: tuple[int, int] = (0, 0)
 
 
 SETTINGS: tuple[RepeaterSetting, ...] = (
-    RepeaterSetting("name", "Name", IDENTITY, "text", max_len=31),
+    RepeaterSetting(
+        "name",
+        "Name",
+        IDENTITY,
+        "text",
+        help="The name others see. Adverts have room for 23 bytes when they include a "
+        "position, 31 without; an emoji takes several. Longer names are cut off.",
+        max_len=31,
+    ),
     RepeaterSetting(
         "lat",
         "Latitude",
         IDENTITY,
         "float",
-        help="Static position sent in the repeater's adverts.",
+        help="The saved position, in degrees. Adverts send it unless GPS > Location in "
+        "adverts says otherwise.",
         minimum=-90,
         maximum=90,
     ),
-    RepeaterSetting("lon", "Longitude", IDENTITY, "float", minimum=-180, maximum=180),
+    RepeaterSetting(
+        "lon",
+        "Longitude",
+        IDENTITY,
+        "float",
+        help="The saved position, in degrees. West is negative.",
+        minimum=-180,
+        maximum=180,
+    ),
     RepeaterSetting(
         "owner.info",
         "Owner info",
         IDENTITY,
         "text",
-        help="Free text, e.g. contact details. Line breaks are kept.",
+        help="Free text, e.g. contact details, for anyone who asks the repeater. "
+        "Line breaks are kept.",
         max_len=119,
+    ),
+    RepeaterSetting(
+        "gps",
+        "GPS",
+        GPS,
+        "onoff",
+        help="Turns the repeater's GPS receiver on or off. It uses extra battery while on.",
+        get_command="gps",
+        set_prefix="gps",
+    ),
+    RepeaterSetting(
+        "gps.advert",
+        "Location in adverts",
+        GPS,
+        "choice",
+        help="Which position adverts carry: none, the live GPS position, or the latitude and "
+        "longitude saved under Identity & location. Anyone who hears an advert can read it. "
+        "Default: saved position.",
+        choices=("none", "share", "prefs"),
+        labels=("None", "Live GPS position", "Saved position"),
+        get_command="gps advert",
+        set_prefix="gps advert",
+        requires="gps",
+    ),
+    RepeaterSetting(
+        "gps.period",
+        "Update position",
+        GPS,
+        "choice",
+        help="How often GPS looks for a position. Between updates it sleeps, which saves "
+        "battery. Changing this also turns GPS on. Firmware 1.19 or newer.",
+        choices=("0", "900", "3600", "21600", "86400"),
+        labels=("Continuously", "Every 15 minutes", "Every hour", "Every 6 hours", "Every day"),
+        get_command="gps period",
+        set_prefix="gps period",
+        requires="gps",
     ),
     RepeaterSetting(
         "advert.interval",
         "Local advert every",
         ADVERTS,
         "int",
-        help="Zero-hop advert for direct neighbours. 0 = off.",
+        help="How often the repeater announces itself to direct neighbours only (zero hop). "
+        "60-240 minutes, 0 = off.",
         unit="min",
         minimum=60,
         maximum=240,
@@ -78,21 +143,37 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "Flood advert every",
         ADVERTS,
         "int",
-        help="Advert flooded across the mesh. 0 = off.",
+        help="How often the repeater announces itself across the whole mesh. Every repeater "
+        "passes it on, so keep it rare. 3-168 hours, 0 = off. Default: 47.",
         unit="h",
         minimum=3,
         maximum=168,
         zero_is_off=True,
     ),
-    RepeaterSetting("repeat", "Repeat packets", REPEATING, "onoff"),
     RepeaterSetting(
-        "flood.max", "Max flood hops", REPEATING, "int", unit="hops", minimum=0, maximum=64
+        "repeat",
+        "Repeat packets",
+        REPEATING,
+        "onoff",
+        help="Passes on other nodes' packets. Off, it no longer extends the mesh. Default: on.",
+    ),
+    RepeaterSetting(
+        "flood.max",
+        "Max flood hops",
+        REPEATING,
+        "int",
+        help="Flood packets that already travelled this many hops are not passed on. Default: 64.",
+        unit="hops",
+        minimum=0,
+        maximum=64,
     ),
     RepeaterSetting(
         "flood.max.advert",
         "Max flood hops (adverts)",
         REPEATING,
         "int",
+        help="The same limit for adverts only. Lower keeps distant nodes' adverts from using "
+        "up airtime. Default: 8.",
         unit="hops",
         minimum=0,
         maximum=64,
@@ -102,6 +183,8 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "Max flood hops (unscoped)",
         REPEATING,
         "int",
+        help="The same limit for packets sent without a region. A low value such as 3 keeps "
+        "them local. 255 means it was never set and follows Max flood hops.",
         unit="hops",
         minimum=0,
         maximum=64,
@@ -111,6 +194,9 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "Loop detection",
         REPEATING,
         "choice",
+        help="Drops flood packets that already passed through this repeater, which stops "
+        "packet storms from a faulty node. Minimal allows a few repeats before dropping, "
+        "strict allows none. Default: off.",
         choices=("off", "minimal", "moderate", "strict"),
     ),
     RepeaterSetting(
@@ -118,36 +204,135 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "Path hash size",
         REPEATING,
         "choice",
-        help="0 = 1-byte, 1 = 2-byte, 2 = 3-byte hop hashes.",
+        help="How many bytes identify each hop in this repeater's own adverts. Longer means "
+        "fewer mix-ups but fewer hops, and firmware before 1.14 drops 2 and 3 bytes. It does "
+        "not change which packets are passed on. Default: 1 byte.",
         choices=("0", "1", "2"),
+        labels=("1 byte (up to 64 hops)", "2 bytes (up to 32 hops)", "3 bytes (up to 21 hops)"),
     ),
-    RepeaterSetting("multi.acks", "Multiple ACKs", REPEATING, "choice", choices=("0", "1")),
     RepeaterSetting(
-        "af", "Airtime factor", TIMING, "float", help="Duty-cycle budget factor.", minimum=0
+        "multi.acks",
+        "Multiple ACKs",
+        REPEATING,
+        "choice",
+        help="Sends extra delivery confirmations, so fewer get lost, for a little more "
+        "airtime. Default: off.",
+        choices=("0", "1"),
+        labels=("Off", "On"),
     ),
-    RepeaterSetting("rxdelay", "RX delay base", TIMING, "float", minimum=0, maximum=20),
-    RepeaterSetting("txdelay", "Flood TX delay factor", TIMING, "float", minimum=0, maximum=2),
     RepeaterSetting(
-        "direct.txdelay", "Direct TX delay factor", TIMING, "float", minimum=0, maximum=2
+        "dutycycle",
+        "Duty cycle limit",
+        TIMING,
+        "float",
+        help="The largest share of time the repeater may transmit. 100 = no limit. Some "
+        "regions set a legal limit, such as 10 % on many EU channels. Default: 50.",
+        unit="%",
+        minimum=1,
+        maximum=100,
+    ),
+    RepeaterSetting(
+        "af",
+        "Airtime factor",
+        TIMING,
+        "float",
+        help="The older form of the duty cycle limit: after sending, stay silent this many "
+        "times as long. 1 = about 50 %, 9 = about 10 %. Default: 1.",
+        minimum=0,
+        instead_of="dutycycle",
+    ),
+    RepeaterSetting(
+        "rxdelay",
+        "RX delay base",
+        TIMING,
+        "float",
+        help="Experimental. Holds back flood packets that arrived with a weak signal, so "
+        "repeaters that heard them well go first. 0-20, 0 = off. Default: 0.",
+        minimum=0,
+        maximum=20,
+    ),
+    RepeaterSetting(
+        "txdelay",
+        "Flood TX delay factor",
+        TIMING,
+        "float",
+        help="Scales the random wait before passing on a flood packet, so nearby repeaters "
+        "don't all send at once. Higher means fewer collisions but slower delivery. "
+        "0-2. Default: 0.5.",
+        minimum=0,
+        maximum=2,
+    ),
+    RepeaterSetting(
+        "direct.txdelay",
+        "Direct TX delay factor",
+        TIMING,
+        "float",
+        help="The same random wait for packets that follow a known route. Fewer repeaters "
+        "compete for those, so it can be lower. 0-2. Default: 0.3.",
+        minimum=0,
+        maximum=2,
     ),
     RepeaterSetting(
         "radio",
         "Frequency, bandwidth, SF, CR",
         RADIO,
         "radio",
-        help="MHz,kHz,SF,CR e.g. 869.618,62.5,8,8 (EU/UK Narrow).",
+        help="MHz,kHz,SF,CR e.g. 869.618,62.5,8,8 (EU/UK Narrow). Must match the rest of the "
+        "mesh, or the repeater can't be reached. Takes effect after a reboot. Follow your "
+        "local radio rules.",
         reboot=True,
         dangerous=True,
     ),
-    RepeaterSetting("tx", "TX power", RADIO, "int", unit="dBm", minimum=-9, maximum=30),
-    RepeaterSetting("allow.read.only", "Allow read-only logins", ACCESS, "onoff"),
+    RepeaterSetting(
+        "tx",
+        "TX power",
+        RADIO,
+        "int",
+        help="Transmit power of the radio chip. Boards with an amplifier send more than this. "
+        "Follow your local radio rules.",
+        unit="dBm",
+        minimum=-9,
+        maximum=30,
+    ),
+    RepeaterSetting(
+        "radio.rxgain",
+        "Boosted receive",
+        RADIO,
+        "onoff",
+        help="Makes the receiver more sensitive, so it hears weaker nodes, for slightly more "
+        "battery use. Default: on, but it can be off after an update from old firmware.",
+    ),
+    RepeaterSetting(
+        "powersaving",
+        "Power saving",
+        POWER,
+        "onoff",
+        help="Lets the repeater sleep between transmissions, for battery or solar power. Not "
+        "every board supports it. Default: off.",
+        get_command="powersaving",
+        set_prefix="powersaving",
+        echoes_value=True,
+    ),
     RepeaterSetting(
         "guest.password",
         "Guest password",
         ACCESS,
         "secret",
-        help="Empty = guests log in without a password.",
+        help="For guests, who can see the repeater's status but change nothing. Until one is "
+        "set, guests need no password. Up to 15 characters; leave empty to keep the current "
+        "one.",
         max_len=15,
+    ),
+    RepeaterSetting(
+        "ro.password",
+        "Read-only password",
+        ACCESS,
+        "secret",
+        help="Lets someone see more than a guest, but change nothing. Must differ from the "
+        "other passwords. Leave empty to keep the current one; to turn it off, send "
+        "'set ro.password' from the Console tab. Firmware 1.19 or newer.",
+        max_len=15,
+        min_version=(1, 19),
     ),
 )
 
@@ -166,9 +351,29 @@ def parse_get_reply(reply: str | None) -> str | object | None:
     if reply.startswith(">"):
         value = reply[1:].strip()
         return UNSUPPORTED if value == "unknown" else value
-    if reply.startswith(("??", "unknown", "Err", "ERR")):
+    if reply.startswith(("??", "unknown", "Unknown", "Err", "ERR")):
         return UNSUPPORTED
     return None
+
+
+def parse_value(setting: RepeaterSetting, reply: str | None) -> str | object | None:
+    """parse_get_reply() for ``setting``, some of which have replies of their own."""
+    if reply is None:
+        return None
+    if setting.key in ("gps", "powersaving"):
+        # "on, active, fix, 9 sats" (to v1.18), "> on, active, no fix, continuous" (v1.19)
+        state = reply.removeprefix("> ").split(",")[0].strip()
+        if state in ("on", "off"):
+            return state
+        return UNSUPPORTED if "not found" in reply else parse_get_reply(reply)
+    if setting.key == "gps.period":
+        # firmware before v1.19 takes this for "gps" and answers with the status
+        match = re.match(r"> (\d+)", reply)
+        return match[1] if match else UNSUPPORTED
+    value = parse_get_reply(reply)
+    if setting.key == "dutycycle" and isinstance(value, str):
+        return value.rstrip("%")
+    return value
 
 
 def set_succeeded(reply: str | None) -> bool:
@@ -220,8 +425,8 @@ def changed_value(setting: RepeaterSetting, loaded: str | None, text: str) -> st
     A secret is never read back: any text in its field is a change."""
     if setting.kind == "secret":
         return validate(setting, text) if text else None
-    if loaded is None:
-        return None
+    if loaded is None or text == display_value(setting, loaded):
+        return None  # firmware may report a value it would refuse, e.g. 255 hops
     if setting.kind == "choice" and not text:
         return None  # the repeater has a value this app doesn't list; left alone
     value = validate(setting, text)
@@ -234,7 +439,13 @@ def changed_value(setting: RepeaterSetting, loaded: str | None, text: str) -> st
 
 
 def set_command(setting: RepeaterSetting, value: str) -> str:
-    return f"set {setting.key} {value}"
+    return f"{setting.set_prefix or 'set ' + setting.key} {value}"
+
+
+def in_sending_order(changes: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """``(command, key)`` pairs with the GPS switch last: setting an update
+    interval turns GPS on, which would undo switching it off."""
+    return sorted(changes, key=lambda change: change[1] == "gps")
 
 
 # A CLI round trip: command -> the client's result dict ("success",
@@ -246,18 +457,38 @@ RunCommand = Callable[[str], dict]
 class ReadResult:
     values: dict[str, str] = field(default_factory=dict)
     unsupported: list[str] = field(default_factory=list)
+    details: dict[str, str] = field(default_factory=dict)  # more than the value, to show
     failed: str | None = None  # the key reading stopped at (no or odd reply)
 
 
 def read_settings(run: RunCommand, keys: list[str]) -> ReadResult:
-    """``get`` each key in turn.
+    """Ask for each key in turn, except where another reply already rules it out.
 
     Stops at the first key without a usable reply: the repeater is out of
     reach or busy, and every further key would wait out its own timeout."""
     result = ReadResult()
+
+    def ask(command: str) -> str | None:
+        reply = run(command)
+        return reply.get("response_text") if reply.get("success") else None
+
     for key in keys:
-        reply = run(f"get {key}")
-        value = parse_get_reply(reply.get("response_text") if reply.get("success") else None)
+        setting = BY_KEY[key]
+        if setting.requires in result.unsupported or setting.instead_of in result.values:
+            result.unsupported.append(key)
+            continue
+        if setting.min_version > (0, 0):
+            version = ask("ver")
+            if version is None:
+                result.failed = key
+                break
+            if _version(version) < setting.min_version:
+                result.unsupported.append(key)
+                continue
+        if setting.kind == "secret":
+            continue  # the reply would be the password
+        text = ask(setting.get_command or f"get {key}")
+        value = parse_value(setting, text)
         if value is UNSUPPORTED:
             result.unsupported.append(key)
         elif value is None:
@@ -265,7 +496,38 @@ def read_settings(run: RunCommand, keys: list[str]) -> ReadResult:
             break
         else:
             result.values[key] = str(value)
+            if key == "gps" and text:
+                result.details[key] = text.removeprefix("> ")
     return result
+
+
+def _version(reply: str) -> tuple[int, int]:
+    """(1, 19) from "v1.19.0 (Build: ...)"; (0, 0) for a build that doesn't say."""
+    match = re.search(r"v(\d+)\.(\d+)", reply)
+    return (int(match[1]), int(match[2])) if match else (0, 0)
+
+
+def save_gps_position(run: RunCommand) -> tuple[str, tuple[str, str] | None]:
+    """Make the repeater's GPS position its saved one: what to tell the user,
+    and the position read back, if any.  Firmware saves whatever it has, also
+    without a fix, so ask for that first."""
+    reply = run("gps")
+    status = reply.get("response_text") if reply.get("success") else None
+    if status is None:
+        return "No reply; nothing was saved.", None
+    if parse_value(BY_KEY["gps"], status) != "on":
+        return "GPS is off; nothing was saved.", None
+    if "no fix" in status or "sats" not in status:
+        return "GPS has no position yet; nothing was saved.", None
+    reply = run("gps setloc")
+    if not reply.get("success"):
+        return "No reply; Load Identity & location to see if it was saved.", None
+    if not set_succeeded(reply.get("response_text")):
+        return reply.get("response_text") or "Not saved.", None
+    saved = read_settings(run, ["lat", "lon"]).values
+    if len(saved) < 2:
+        return "Saved, but the repeater did not confirm the position.", None
+    return f"Saved position: {saved['lat']}, {saved['lon']}", (saved["lat"], saved["lon"])
 
 
 @dataclass
@@ -285,7 +547,12 @@ def apply_settings(run: RunCommand, changes: list[tuple[str, str]]) -> list[Appl
         if text is None:
             results.append(ApplyResult(key, False, "No reply; stopped here"))
             break
-        results.append(ApplyResult(key, set_succeeded(text), text))
+        setting = BY_KEY.get(key)
+        if setting is not None and setting.echoes_value:  # "on - Immediate effect"
+            ok = text.lower().startswith(command.rsplit(" ", 1)[1])
+        else:
+            ok = set_succeeded(text)
+        results.append(ApplyResult(key, ok, text))
     return results
 
 
