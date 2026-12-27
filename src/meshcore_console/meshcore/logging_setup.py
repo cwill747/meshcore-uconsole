@@ -246,9 +246,10 @@ def get_rf_noise_counts() -> dict[str, int]:
 
 
 # openhop_core's Dispatcher logs every decrypted message at INFO; keep who and
-# where, drop what was said.
+# where, drop what was said.  A repeater's reply can be a password.
 _WITHHELD = (
     (re.compile(r"^(Received TXT_MSG: ).*", re.S), r"\1(text withheld)"),
+    (re.compile(r"^(Command response captured from .*?: ).*", re.S), r"\1(text withheld)"),
     (re.compile(r"^(<<< Channel \[[^\]]*\] [^:]*: ).*( >>>)$", re.S), r"\1(text withheld)\2"),
 )
 

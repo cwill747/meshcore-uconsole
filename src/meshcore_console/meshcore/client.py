@@ -292,6 +292,9 @@ class MeshcoreClient(MeshcoreService):
             raise TimeoutError(f"radio operation did not finish within {deadline:.0f}s") from exc
         except concurrent.futures.CancelledError as exc:
             raise RuntimeError("cancelled: the radio was disconnected") from exc
+        except BaseException:  # Ctrl+C in a command-line tool
+            future.cancel()
+            raise
 
     def _shutdown_loop(self) -> None:
         """Cancel pending work, stop the persistent event loop and join the thread.
@@ -347,7 +350,7 @@ class MeshcoreClient(MeshcoreService):
             # see _no_system_exit).  The timeout covers start()'s own radio.begin()
             # retries (2 + 4 + 6 s of back-off plus four init attempts).
             self._run_async(self._session.start(), timeout=CONNECT_TIMEOUT_S)
-        except Exception:
+        except BaseException:  # also Ctrl+C: the pins are held already
             # Recover from partial startup with a clean session for the next
             # attempt, releasing the GPIO lines/SPI the failed one may hold.
             failed, self._session = self._session, self._new_session()
@@ -382,6 +385,8 @@ class MeshcoreClient(MeshcoreService):
                 # Always rotate to a fresh session after disconnect to avoid stale IRQ state.
                 old, self._session = self._session, self._new_session()
                 self._shutdown_loop()
+                # What came in meanwhile was acknowledged: poll_events() stores it.
+                self._event_buffer.extend(old.drain_events(max_items=1000))
                 old.close()
         self._connected = False
         self._repeater_sessions.clear()

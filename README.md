@@ -157,8 +157,12 @@ reset or adjustable flood/direct retransmit delay factors.
 | `meshcore-console repeater <name> [command]` | Log in to a repeater and use its command line |
 
 `meshcore-console repeater "Hill Top"` opens a session that ends with `exit`. Add a command, such
-as `get advert.interval`, to print one reply and exit. Close or disconnect the app first: only one
-program can use the radio. The password saved in the app is used, or you are asked for it.
+as `get advert.interval`, to print one reply and exit. Close the app first: only one
+program can use the radio, and an app left open would not show messages that arrive meanwhile.
+Commands need admin rights. The password saved in the app is used, or you are asked for it. Change
+passwords in a session, not in the command: your shell keeps a history. The exit status is 1 when
+the repeater refuses a command or doesn't answer. `reboot` never answers, and `region load` works
+only on the repeater's serial console.
 
 ### Send and schedule adverts
 

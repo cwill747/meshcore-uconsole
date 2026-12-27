@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import signal
 import sys
 from typing import TYPE_CHECKING
@@ -14,7 +15,12 @@ from meshcore_console.core.search import text_matches
 if TYPE_CHECKING:
     from meshcore_console.meshcore.client import MeshcoreClient
 
-REFUSALS = ("??", "unknown", "err")  # how firmware starts a refusal, lowercased
+# How firmware says no; it has no common form for it.
+REFUSAL = re.compile(
+    r"\?\?|unknown|\(?err\b|error|can't |invalid |no custom var|gps provider not found"
+    r"|(board|bridge) not supported",
+    re.IGNORECASE,
+)
 
 
 class CliError(Exception):
@@ -51,6 +57,8 @@ def _status(text: str) -> None:
 
 def find_repeater(peers: list[Peer], name: str) -> Peer:
     """The repeater called ``name``, or the only one whose name contains it."""
+    if not name.strip():
+        raise CliError("Which repeater? The name is empty.")
     repeaters = [peer for peer in peers if peer.is_repeater and peer.public_key]
     for matches in (
         [p for p in repeaters if p.display_name == name],
@@ -78,13 +86,29 @@ def _store_events(client: MeshcoreClient) -> None:
         for event in events:
             data = event.get("data") or {}
             if event.get("type") == EventType.REPEATER_COMMAND_RESPONSE and data.get("late"):
-                print(f"(late reply) {printable(data.get('response_text') or '')}")
+                # stdout is for the reply that was asked for
+                _status(
+                    f"(late reply from {data.get('peer_name')}) "
+                    f"{_without_password(data.get('response_text') or '')}"
+                )
 
 
-def _send(client: MeshcoreClient, name: str, command: str) -> bool:
+def _without_password(reply: str) -> str:
+    """Firmware answers a password change with the new password."""
+    return "password now: ***" if reply.startswith("password now") else reply
+
+
+def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
     """Send one command and print its reply. False if refused or unanswered."""
+    words = command.split()
+    if len(words) > 1 and words[0].startswith("region") and words[1] == "load":
+        # The repeater would take every later command for a region, until an
+        # empty one, which cannot be sent over the radio.
+        _status("error: 'region load' works only on the repeater's serial console.")
+        return False
     try:
-        result = client.send_repeater_command(name, command)
+        # The name changes if the repeater's advert brings a new one.
+        result = client.send_repeater_command(peer.display_name, command)
     except TimeoutError:
         result = {"success": False, "reason": "Command response timeout"}
     _store_events(client)
@@ -92,11 +116,11 @@ def _send(client: MeshcoreClient, name: str, command: str) -> bool:
         _status(f"No reply: {result.get('reason')}. The command may still have taken effect.")
         return False
     reply = result.get("response_text") or ""
-    print(printable(reply), flush=True)
-    return not reply.lower().startswith(REFUSALS)
+    print(printable(_without_password(reply)), flush=True)
+    return REFUSAL.match(reply) is None
 
 
-def _session(client: MeshcoreClient, name: str) -> None:
+def _session(client: MeshcoreClient, peer: Peer) -> None:
     try:
         import readline  # noqa: F401  (gives input() editing and history, kept in memory only)
     except ImportError:
@@ -104,17 +128,18 @@ def _session(client: MeshcoreClient, name: str) -> None:
     _status("Type a command, or 'exit' to leave.")
     while True:
         try:
-            command = input(f"{printable(name)}> ").strip()
+            command = input(f"{printable(peer.display_name)}> ").strip()
         except EOFError:
             print()
             return
         if command in ("exit", "quit"):
             return
         if command:
-            _send(client, name, command)
+            _send(client, peer, command)
 
 
-def _login(client: MeshcoreClient, name: str, password: str) -> None:
+def _login(client: MeshcoreClient, name: str, password: str) -> bool:
+    """Log in; True with admin rights."""
     try:
         result = client.login_to_repeater(name, password)
     except TimeoutError:
@@ -124,9 +149,11 @@ def _login(client: MeshcoreClient, name: str, password: str) -> None:
             f"Could not log in to {name}: {result.get('reason')}. Repeaters don't answer a wrong "
             "password: use --ask-password to enter another, or try again closer to it."
         )
-    _status(
-        f"Logged in to {name}{' as admin' if result.get('is_admin') else ' without admin rights'}."
-    )
+    return bool(result.get("is_admin"))
+
+
+def _on_sigterm(_signum: int, _frame: object) -> None:
+    raise SystemExit(143)  # through the cleanup in run()
 
 
 def run(args: argparse.Namespace) -> int:
@@ -138,7 +165,8 @@ def run(args: argparse.Namespace) -> int:
     configure_logging("DEBUG" if args.debug else "ERROR")
     client = _make_client()
     try:
-        name = find_repeater(client.list_peers(), args.name).display_name
+        peer = find_repeater(client.list_peers(), args.name)
+        name = peer.display_name
         password = None if args.ask_password else client.get_saved_repeater_password(name)
         if password is None:
             password = read_secret(f"Password for {printable(name)}: ")
@@ -147,30 +175,41 @@ def run(args: argparse.Namespace) -> int:
         return 1
 
     logged_in = False
+    sigterm = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         _status("Starting the radio...")
         client.connect()
         _status(f"Logging in to {name}...")
-        _login(client, name, password)
+        is_admin = _login(client, name, password)
         logged_in = True
+        if not is_admin:
+            raise CliError(
+                "This password gives no admin rights, and repeaters answer commands only from "
+                "admins. Use --ask-password to enter the admin password."
+            )
+        _status(f"Logged in to {name}.")
         command = " ".join(args.repeater_command).strip()
         if command:
-            return 0 if _send(client, name, command) else 1
-        _session(client, name)
+            return 0 if _send(client, peer, command) else 1
+        _session(client, peer)
         return 0
     except ConflictError as exc:
-        _status(f"error: {exc}\nIf the MeshCore app is open, disconnect or close it first.")
+        _status(f"error: {exc}\nIf the MeshCore app is open, close it first.")
         return 1
     except CliError as exc:
         _status(f"error: {exc}")
         return 1
     finally:
         # A second Ctrl+C must not leave the radio's pins held.
-        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         try:
             if logged_in:
-                client.logout_from_repeater(name)
-            _store_events(client)
-            client.disconnect()
+                client.logout_from_repeater(peer.display_name)
         finally:
-            signal.signal(signal.SIGINT, previous)
+            try:
+                client.disconnect()
+                _store_events(client)
+            finally:
+                signal.signal(signal.SIGINT, sigint)
+                signal.signal(signal.SIGTERM, sigterm)

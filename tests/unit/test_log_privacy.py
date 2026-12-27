@@ -87,3 +87,10 @@ def test_packet_builder_payloads_stay_out_of_new_and_rotated_exports(tmp_path, m
     exported = logs.export_logs_to_path(tmp_path / "export").read_text()
     assert exported.count("(text withheld)") == 2
     assert "ordinary QA text" not in exported and "synthetic" not in exported
+
+
+def test_repeater_replies_are_withheld() -> None:
+    """The reply to a password change is the new password."""
+    assert filtered("Dispatcher", "Command response captured from Hill: password now: s3cret") == (
+        "Command response captured from Hill: (text withheld)"
+    )
