@@ -9,6 +9,7 @@ those methods.
 
 from __future__ import annotations
 
+import pytest
 import asyncio
 import inspect
 import struct
@@ -380,3 +381,24 @@ def test_dm_reports_no_ack() -> None:
     node.dispatcher = AckAfter(ack_from=99)
     result = run(send_text(node=node, peer_name="Bergblick", message="hi"))
     assert result == {"success": False, "attempts": 3, "crc": node.dispatcher.crcs[-1]}
+
+
+@pytest.mark.parametrize("command", ["get guest.password", "get ro.password"])
+def test_a_password_that_arrives_late_is_hidden(command) -> None:
+    from meshcore_console.meshcore.operations import strip_cli_tag
+
+    def send(node, command, tag):
+        return run(
+            send_repeater_command(
+                node=node, peer_name="Bergblick", command=command, timeout=0.2, tag=tag
+            )
+        )
+
+    assert send(cli_node()[0], command, "k3")["success"] is False
+    result = send(cli_node("k3|> hunter2", "a1|v1.19.0")[0], "ver", "a1")
+    assert result["response_text"] == "v1.19.0" and result["stray_replies"] == ["***"]
+    assert strip_cli_tag("k3|> hunter2") == "***"  # between two commands
+    # the one who asked in time gets it, and the tag is free for the next command
+    assert send(cli_node("k3|> hunter2")[0], command, "k3")["response_text"] == "> hunter2"
+    send(cli_node()[0], "get af", "k3")
+    assert strip_cli_tag("k3|> 1.0") == "> 1.0"

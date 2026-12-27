@@ -199,7 +199,7 @@ def test_nothing_goes_to_a_repeater_without_a_login(tmp_path, monkeypatch) -> No
     client, requests = _client(tmp_path, monkeypatch, {})
     sent: list[str] = []
 
-    async def send_repeater_cli(peer_name, command, timeout=15.0):
+    async def send_repeater_cli(peer_name, command, timeout=15.0, tag=None):
         sent.append(command)
         return {"success": True, "response_text": "OK"}
 
@@ -217,7 +217,7 @@ def test_replies_to_earlier_commands_reach_the_console_as_late(tmp_path, monkeyp
 
     client, _requests = _client(tmp_path, monkeypatch, {})
 
-    async def send_repeater_cli(peer_name, command, timeout=15.0):
+    async def send_repeater_cli(peer_name, command, timeout=15.0, tag=None):
         return {"success": True, "response_text": "> 1.0", "stray_replies": ["OK"]}
 
     monkeypatch.setattr(client._session, "send_repeater_cli", send_repeater_cli, raising=False)
@@ -310,7 +310,7 @@ def test_only_read_only_cli_commands_retry_after_timeout(tmp_path, monkeypatch):
     client, _ = _client(tmp_path, monkeypatch, {})
     calls = []
 
-    async def send(peer_name, command):
+    async def send(peer_name, command, tag=None):
         calls.append(command)
         if len(calls) == 2:
             return {"success": True, "response_text": "> on"}
@@ -327,7 +327,7 @@ def test_gps_and_power_reads_retry_but_their_writes_do_not(tmp_path, monkeypatch
     client, _ = _client(tmp_path, monkeypatch, {})
     calls: list[str] = []
 
-    async def send(peer_name, command):
+    async def send(peer_name, command, tag=None):
         calls.append(command)
         return {"success": False, "reason": "Command response timeout"}
 
@@ -343,7 +343,7 @@ def test_a_password_change_leaves_no_password_in_the_events(tmp_path, monkeypatc
     client, _ = _client(tmp_path, monkeypatch, {})
     sent: list[str] = []
 
-    async def send(peer_name, command):
+    async def send(peer_name, command, tag=None):
         sent.append(command)
         reply = "password now: hunter2"
         return {"success": True, "response_text": reply, "stray_replies": [reply]}
@@ -366,3 +366,18 @@ def test_a_password_echo_that_arrives_late_is_hidden(tmp_path, monkeypatch) -> N
     events += client.poll_events()
     assert [e["data"]["response_text"] for e in events if e["data"].get("late")] == ["***"]
     assert "hunter2" not in repr(events) + repr(client._event_history)
+
+
+def test_a_slow_answer_to_the_first_try_completes_the_second(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    tags: list[str | None] = []
+
+    async def send(peer_name, command, tag=None):
+        tags.append(tag)
+        return {"success": False, "reason": "Command response timeout"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    client.send_repeater_command("Bergblick", "gps fix")
+    client.send_repeater_command("Bergblick", "ver")
+    first, again, other, _again = tags
+    assert first and first == again != other

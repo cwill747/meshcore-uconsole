@@ -48,7 +48,7 @@ from meshcore_console.meshcore.discovery import (
     placeholder_name,
 )
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
-from meshcore_console.meshcore.operations import strip_cli_tag
+from meshcore_console.meshcore.operations import next_cli_tag, strip_cli_tag
 from meshcore_console.meshcore.text import repair_utf8
 from meshcore_console.meshcore.packet_store import PacketStore
 from meshcore_console.meshcore.repeater_settings import redact
@@ -1551,13 +1551,15 @@ class MeshcoreClient(MeshcoreService):
             }
         if not self._connected:
             self.connect()
+        tag = next_cli_tag()
         result = self._run_async(
-            self._session.send_repeater_cli(peer_name, command),
+            self._session.send_repeater_cli(peer_name, command, tag=tag),
             timeout=20.0,
         )
         stray = list(result.get("stray_replies", ()))
         # Only repeat recognized read-only commands. A timed-out write may
-        # already have taken effect. Each send allocates a new timestamp and tag.
+        # already have taken effect. Each send has a new timestamp, but both
+        # the same tag: a slow answer to the first is as good.
         if (
             result.get("reason") == "Command response timeout"
             and re.fullmatch(
@@ -1568,7 +1570,7 @@ class MeshcoreClient(MeshcoreService):
         ):
             logger.debug("No reply to tagged read; retrying once under the same login")
             result = self._run_async(
-                self._session.send_repeater_cli(peer_name, command), timeout=20.0
+                self._session.send_repeater_cli(peer_name, command, tag=tag), timeout=20.0
             )
             stray.extend(result.get("stray_replies", ()))
             result["stray_replies"] = stray
