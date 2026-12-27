@@ -527,85 +527,19 @@ def _version(reply: str) -> tuple[int, int]:
     return (int(match[1]), int(match[2])) if match else (0, 0)
 
 
-@dataclass
-class SavedPosition:
-    note: str  # what to tell the user
-    position: tuple[str, str] | None = None  # read back from the repeater
-    fix_age: str = ""  # not saved, because the position is this old
-    unconfirmed: bool = False  # sent, but not read back: the old one may be gone
-
-
-def _minutes(age: str) -> int:
-    """ "12m" / "2h" as minutes; nothing accepted is less than any of them."""
-    return int(age[:-1]) * (60 if age[-1] == "h" else 1) if age else -1
-
-
-def save_gps_position(send: RunCommand, accepted_age: str = "") -> SavedPosition:
-    """Make the repeater's GPS position its saved one, if it has a current one or
-    one no older than ``accepted_age``, the ``fix_age`` the user has agreed to.
-
-    "gps setloc" alone won't do: it saves a copy that firmware refreshes at an
-    interval, 0,0 until the first time, and answers OK either way."""
-
-    def ask(command: str) -> str | None:
-        try:
-            reply = send(command)
-        except (TimeoutError, RuntimeError):  # a write may have gone through
-            return None
-        return reply.get("response_text") if reply.get("success") else None
-
-    def saved_now() -> tuple[str, str] | None:
-        values = [parse_get_reply(ask(f"get {key}")) for key in ("lat", "lon")]
-        lat, lon = (v if isinstance(v, str) else None for v in values)
-        return (lat, lon) if lat and lon else None
-
-    def write(position: tuple[str, str]) -> bool:
-        return all(set_succeeded(ask(f"set {k} {v}")) for k, v in zip(("lat", "lon"), position))
-
-    lost = SavedPosition("Not confirmed; Load Identity & location to check.", unconfirmed=True)
-    status = ask("gps")
-    if status is None:
-        return SavedPosition("No reply; nothing was saved.")
-    if parse_value(BY_KEY["gps"], status) != "on":
-        return SavedPosition("GPS is off; nothing was saved.")
-    if "no fix" in status or "sats" not in status:
-        return SavedPosition("GPS has no position yet; nothing was saved.")
-    age = re.search(r"sats (\d+[mh]) ago", status)  # v1.19; before, only a current fix counts
-    if age and _minutes(age[1]) > _minutes(accepted_age):
-        return SavedPosition("Nothing was saved.", fix_age=age[1])
-
-    if status.startswith("> "):  # v1.19 tells the receiver's own position
-        fix = re.search(r": (-?\d+\.\d+), (-?\d+\.\d+)$", ask("gps fix") or "")
-        if fix is None:
-            return SavedPosition("GPS did not report a position; nothing was saved.")
-        position = (fix[1], fix[2])
-        if not write(position):
-            return lost
-        saved = saved_now()
-        if saved is None or not _same_place(saved, position):
-            return lost
-    else:
-        before = saved_now()
-        if before is None:
-            return SavedPosition("No reply; nothing was saved.")
-        if not set_succeeded(ask("gps setloc")):
-            return lost
-        saved = saved_now()
-        if saved is None:
-            return lost
-        if _same_place(saved, ("0", "0")):
-            if not write(before):
-                return lost
-            return SavedPosition("GPS has no position yet; the saved one was kept.")
-    return SavedPosition(f"Saved position: {', '.join(saved)}", saved)
-
-
-def _same_place(a: tuple[str, str], b: tuple[str, str]) -> bool:
-    """Within some 10 m: firmware rounds what it stores."""
-    try:
-        return all(abs(float(x) - float(y)) < 1e-4 for x, y in zip(a, b))
-    except ValueError:
-        return False
+def parse_gps_fix(text: str | None) -> tuple[str, str, str]:
+    """(lat, lon, age) from a "gps fix" reply (v1.19); age is "" for a current
+    fix.  ValueError says why there is no position."""
+    if text is None:
+        raise ValueError("No reply.")
+    if parse_value(BY_KEY["gps"], text) is UNSUPPORTED and not text.startswith("> "):
+        raise ValueError("This repeater has no GPS.")
+    if text.startswith("> No fix"):
+        raise ValueError("The repeater's GPS has no position yet.")
+    fix = re.match(r"> Fix (?:(\w+) ago )?\(.*: (-?\d+\.\d+), (-?\d+\.\d+)$", text)
+    if fix is None:  # before v1.19 this is the plain "gps" status
+        raise ValueError("Needs firmware v1.19 to report its GPS position.")
+    return fix[2], fix[3], fix[1] or ""
 
 
 def redact(command: str, reply: str | None) -> tuple[str, str | None]:

@@ -62,16 +62,6 @@ def test_gps_group_loads_and_applies(form) -> None:
     assert advert.change() is None
 
 
-def test_saving_the_gps_position_updates_the_loaded_identity(form) -> None:
-    _service, tab, groups = form
-    tab.load_group(groups[rs.IDENTITY])
-    tab.load_group(groups[rs.GPS])
-    before = field(groups[rs.IDENTITY], "lat").widget.get_text()
-    tab._save_gps_position()
-    lat = field(groups[rs.IDENTITY], "lat")
-    assert lat.widget.get_text() != before and lat.change() is None
-
-
 def test_a_repeater_without_gps_says_so(form) -> None:
     service, tab, groups = form
     service._mock_repeater_gps = None
@@ -154,33 +144,48 @@ def test_a_lost_interval_reply_leaves_gps_as_shown(form, monkeypatch) -> None:
     assert service._mock_repeater_gps[""] == "off"
 
 
-def test_saving_the_gps_position_keeps_typed_coordinates(form) -> None:
-    _service, tab, groups = form
-    tab.load_group(groups[rs.IDENTITY])
-    lat, lon = (field(groups[rs.IDENTITY], key) for key in ("lat", "lon"))
-    lat.widget.set_text("48.1")
-    tab._save_gps_position()
-    assert lat.widget.get_text() == "48.1" and lat.change() == "48.1"
-    assert lon.widget.get_text() == "12.374820" and lon.change() is None
+def test_the_repeaters_gps_position_is_filled_in_not_sent(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    sent = drop(service, monkeypatch, "", executed=False)
+    tab._use_remote_position()
+    assert sent == [] and "Load first" in identity.note.get_text()
+
+    tab.load_group(identity)
+    sent.clear()
+    tab._use_remote_position()
+    assert sent == ["gps fix"]
+    assert [field(identity, k).widget.get_text() for k in ("lat", "lon")] == [
+        "51.340512",
+        "12.374820",
+    ]
+    tab._advert_check.set_active(False)
+    tab.apply_group(identity)
+    assert sent[1:] == ["set lat 51.340512", "set lon 12.37482"]
 
 
-@pytest.mark.parametrize("lost", ["set lon 12.374820", "get lon"])
-def test_an_unconfirmed_position_must_be_loaded_before_apply(form, monkeypatch, lost) -> None:
-    """The old coordinates may be gone: putting them back must not be "unchanged"."""
+def test_a_position_half_sent_can_be_finished_or_undone(form, monkeypatch) -> None:
     service, tab, groups = form
     identity = groups[rs.IDENTITY]
     tab.load_group(identity)
-    name, lat = field(identity, "name"), field(identity, "lat")
-    old = lat.widget.get_text()
-    name.widget.set_text("Draft")
-    drop(service, monkeypatch, lost, executed=True)
-    tab._save_gps_position()
-    assert not identity.apply_btn.get_sensitive()
+    lat, lon = field(identity, "lat"), field(identity, "lon")
+    old = lat.widget.get_text(), lon.widget.get_text()
+    sent = drop(service, monkeypatch, "set lon 12.37482", executed=True)
+    tab._use_remote_position()
+    tab.apply_group(identity)
+    assert "advert" not in sent  # not with half a position
+    assert (lat.change(), lon.change()) == (None, "12.37482")
+    lat.widget.set_text(old[0])
+    lon.widget.set_text(old[1])
+    assert (lat.change(), lon.change()) == old
 
-    monkeypatch.undo()
+
+def test_no_position_leaves_the_fields_alone(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
     tab.load_group(identity)
-    assert identity.apply_btn.get_sensitive()
-    assert name.change() == "Draft"
-    assert lat.widget.get_text() == "51.340512" and lat.change() is None
-    lat.widget.set_text(old)
-    assert lat.change() == old
+    old = field(identity, "lat").widget.get_text()
+    drop(service, monkeypatch, "gps fix", executed=False)
+    tab._use_remote_position()
+    assert field(identity, "lat").widget.get_text() == old
+    assert "No reply" in identity.note.get_text()

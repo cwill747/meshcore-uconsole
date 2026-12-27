@@ -804,7 +804,6 @@ class _Group(Gtk.Box):
         self.title = title
         self.fields = [_Field(s) for s in rs.SETTINGS if s.group == title]
         self.loaded = False
-        self.outdated = False  # the repeater may have changed since: Load before Apply
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         heading = Gtk.Label(label=title)
@@ -833,14 +832,8 @@ class _Group(Gtk.Box):
             self.grid.attach(f.result, 1, 2 * i + 1, 1, 1)
         self.append(self.grid)
 
-    def require_load(self) -> None:
-        """What was read may no longer hold.  Edits stay, also through Load."""
-        self.loaded, self.outdated = False, True
-        self.apply_btn.set_sensitive(False)
-        self.note.set_text("The saved position may have changed. Load again before Apply.")
-
     def reset(self) -> None:
-        self.loaded = self.outdated = False
+        self.loaded = False
         self.apply_btn.set_sensitive(False)
         self.grid.set_visible(False)
         self.note.set_text("")
@@ -877,24 +870,24 @@ class SettingsTab(_RemoteTab):
         self._gps_btn = _button("Use my position", self._use_my_position)
         self._gps_btn.set_tooltip_text("Fill latitude/longitude from this device's GPS")
         identity.extra.append(self._gps_btn)
+        self._remote_gps_btn = _button("Use its GPS position", self._use_remote_position)
+        self._remote_gps_btn.set_tooltip_text(
+            "Fill latitude/longitude from the repeater's own GPS (firmware v1.19 or newer)"
+        )
+        identity.extra.append(self._remote_gps_btn)
         self._advert_check = Gtk.CheckButton.new_with_label("Advert after apply")
         self._advert_check.set_tooltip_text(
             "Flood an advert so others see the new name or position"
         )
         self._advert_check.set_active(True)
-        identity.extra.append(self._advert_check)
+        identity.insert_child_after(self._advert_check, identity.extra)
         identity.extra.set_visible(True)
 
         self._gps = next(g for g in self._groups if g.title == rs.GPS)
-        self._setloc_btn = _button("Save GPS position", lambda: self._save_gps_position())
-        self._setloc_btn.set_tooltip_text(
-            "Make the repeater's GPS position its saved latitude and longitude"
-        )
         self._gps_sync_btn = _button("Sync clock from GPS", self._sync_clock_from_gps)
         self._gps_sync_btn.set_tooltip_text(
             "Ask the repeater to set its clock once GPS has a position"
         )
-        self._gps.extra.append(self._setloc_btn)
         self._gps.extra.append(self._gps_sync_btn)
 
     def _build_admin_password(self) -> Gtk.Box:
@@ -923,7 +916,7 @@ class SettingsTab(_RemoteTab):
         widgets: list[Gtk.Widget] = [
             self._pw_btn,
             self._gps_btn,
-            self._setloc_btn,
+            self._remote_gps_btn,
             self._gps_sync_btn,
         ]
         for g in self._groups:
@@ -956,13 +949,9 @@ class SettingsTab(_RemoteTab):
                     for w in f.parts:
                         w.set_visible(False)
                 elif key in result.values:
-                    if group.outdated:
-                        f.follow(result.values[key])
-                    else:
-                        f.show(result.values[key])
+                    f.show(result.values[key])
                     f.set_result(result.details.get(key, ""))
             group.loaded = result.failed is None
-            group.outdated = group.outdated and not group.loaded
             group.apply_btn.set_sensitive(group.loaded)
             if result.failed:
                 group.note.set_text(f"No usable reply for {result.failed}; stopped. Load again.")
@@ -1085,33 +1074,36 @@ class SettingsTab(_RemoteTab):
         fields["lon"].widget.set_text(f"{position[1]:.6f}")
         identity.note.set_text("Position filled in; Apply sends it.")
 
-    def _save_gps_position(self, accepted_age: str = "", bound: tuple | None = None) -> None:
-        def done(result: rs.SavedPosition) -> None:
-            self._gps.note.set_text(result.note)
+    def _use_remote_position(self) -> None:
+        """Only fills the fields in: the user sees the position, and Apply sends
+        it like any other.  "gps setloc" would save one nobody has checked."""
+        identity = self._groups[0]
+        if not identity.loaded:  # Load would replace what this fills in
+            identity.note.set_text("Load first.")
+            return
+
+        def done(result: dict) -> None:
             self._note.set_text("")
-            if result.position and self._groups[0].loaded:
-                for f in self._groups[0].fields:
-                    if f.setting.key in ("lat", "lon"):
-                        f.follow(result.position[f.setting.key == "lon"])
-            if result.unconfirmed and self._groups[0].loaded:
-                self._groups[0].require_load()
-            if result.fix_age:
-                now = self._binding()
-                self._confirm(
-                    "Save an older GPS position?",
-                    f"GPS last had a position {result.fix_age} ago. If the repeater has moved "
-                    "since, it is wrong.",
-                    "Save",
-                    lambda: self._save_gps_position(result.fix_age, now),
-                )
+            text = result.get("response_text") if result.get("success") else None
+            try:
+                lat, lon, age = rs.parse_gps_fix(text)
+            except ValueError as exc:
+                identity.note.set_text(str(exc))
+                return
+            fields = {f.setting.key: f for f in identity.fields}
+            fields["lat"].widget.set_text(lat)
+            fields["lon"].widget.set_text(lon)
+            identity.note.set_text(
+                f"Position from {age} ago filled in; if the repeater hasn't moved since, "
+                "Apply sends it."
+                if age
+                else "Position filled in; Apply sends it."
+            )
 
         self._start(
-            "Saving the GPS position...",
-            lambda peer: rs.save_gps_position(
-                lambda c: self._service.send_repeater_command(peer, c), accepted_age
-            ),
+            "Reading the repeater's GPS position...",
+            lambda p: self._service.send_repeater_command(p, "gps fix"),
             done,
-            bound,
         )
 
     def _sync_clock_from_gps(self) -> None:
