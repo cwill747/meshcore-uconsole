@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import signal
 import sys
 
 import pytest
@@ -109,9 +110,8 @@ def test_one_command_prints_only_the_reply(client, monkeypatch, capsys) -> None:
         "logout",
         "disconnect",
     ]
-    # messages heard meanwhile were already ACKed: store them before the radio stops
-    assert client.calls.index("poll") < client.calls.index("disconnect")
-    assert client.calls[-2:] == ["poll", "disconnect"]
+    # messages were already ACKed, also those that come in while the radio stops
+    assert client.calls[-2:] == ["disconnect", "poll"]
 
 
 def test_command_words_need_no_quotes(client, monkeypatch) -> None:
@@ -126,23 +126,29 @@ def test_a_refused_or_unanswered_command_fails(client, monkeypatch, capsys) -> N
     assert "may still have" in capsys.readouterr().err
     client.replies["ver"] = TimeoutError()
     assert run(monkeypatch, "Relay 2", "ver") == 1
-    assert client.calls[-1] == "disconnect"
+    assert client.radio_calls[-1] == "disconnect"
 
 
 def test_session_runs_until_exit(client, monkeypatch, capsys) -> None:
     client.events = [
-        [{"type": "repeater_command_response", "data": {"late": True, "response_text": "old"}}]
+        [
+            {
+                "type": "repeater_command_response",
+                "data": {"late": True, "peer_name": "Hill Top", "response_text": "old"},
+            }
+        ]
     ]
     typed = "\nget advert.interval\nset tx 99\nexit\nreboot\n"
     assert run(monkeypatch, "Relay 2", typed=typed) == 0
-    out = capsys.readouterr().out
-    assert "120\n" in out and "Error: range" in out and "(late reply) old" in out
+    out, err = capsys.readouterr()
+    assert "(late reply from Hill Top) old" in err
+    assert "120\n" in out and "Error: range" in out and "old" not in out
     assert "reboot" not in client.calls and client.radio_calls[-2:] == ["logout", "disconnect"]
 
 
 def test_session_ends_with_its_input(client, monkeypatch) -> None:
     assert run(monkeypatch, "Relay 2", typed="get advert.interval\n") == 0
-    assert client.calls[-1] == "disconnect"
+    assert client.radio_calls[-1] == "disconnect"
 
 
 def test_ctrl_c_still_logs_out_and_frees_the_radio(client, monkeypatch) -> None:
@@ -199,3 +205,96 @@ def test_text_from_the_air_cannot_drive_the_terminal(client, monkeypatch, capsys
     client.replies["ver"] = "a\x1b[2Jb\nc"
     assert run(monkeypatch, "Relay 2", "ver") == 0
     assert capsys.readouterr().out == "a\\x1b[2Jb\nc\n"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "??: nope",
+        "Unknown command",
+        "unknown config: x",
+        "Err - bad params",
+        "(ERR: clock cannot go backwards)",
+        "can't find custom var",
+        "Can't find GPS",
+        "gps provider not found",
+        "Invalid extra SF config",
+        "Board not supported",
+    ],
+)
+def test_firmware_refusals_fail(client, monkeypatch, reply) -> None:
+    client.replies["x"] = reply
+    assert run(monkeypatch, "Relay 2", "x") == 1
+
+
+@pytest.mark.parametrize("reply", ["OK", "ok", "> off", "off", "(OK - stats reset)", "> Errol"])
+def test_other_replies_succeed(client, monkeypatch, reply) -> None:
+    client.replies["x"] = reply
+    assert run(monkeypatch, "Relay 2", "x") == 0
+
+
+def test_a_changed_password_is_not_shown(client, monkeypatch, capsys) -> None:
+    client.replies["password s3cret"] = "password now: s3cret"
+    assert run(monkeypatch, "Relay 2", "password s3cret") == 0
+    out, err = capsys.readouterr()
+    assert "password now: ***" in out and "s3cret" not in out + err
+
+
+@pytest.mark.parametrize("command", ["region load", " region  load x"])
+def test_region_load_is_never_sent(client, monkeypatch, capsys, command) -> None:
+    """It would leave the repeater taking every later command for a region."""
+    assert run(monkeypatch, "Relay 2", typed=f"{command}\n") == 0
+    assert not any("load" in call for call in client.calls)
+    assert "serial" in capsys.readouterr().err
+    assert run(monkeypatch, "Relay 2", "region", "load") == 1
+
+
+def test_commands_need_an_admin_login(client, monkeypatch, capsys) -> None:
+    """Repeaters leave everybody else's commands unanswered."""
+    client.login = {"success": True, "is_admin": False}
+    assert run(monkeypatch, "Relay 2", "ver") == 1
+    assert "--ask-password" in capsys.readouterr().err
+    assert "ver" not in client.calls and client.radio_calls[-2:] == ["logout", "disconnect"]
+
+
+def test_a_renamed_repeater_keeps_its_session(client, monkeypatch) -> None:
+    def rename() -> list[dict]:
+        client.peers[0].display_name = "New name"  # as MeshcoreClient does on an advert
+        return []
+
+    names = []
+    send = client.send_repeater_command
+    monkeypatch.setattr(client, "poll_events", rename)
+    monkeypatch.setattr(
+        client, "send_repeater_command", lambda n, c: (names.append(n), send(n, c))[1]
+    )
+    assert run(monkeypatch, "Relay 2", typed="get advert.interval\nget advert.interval\n") == 0
+    assert names == ["Relay 2", "New name"]
+
+
+@pytest.mark.parametrize("name", ["", "  "])
+def test_an_empty_name_matches_nothing(client, monkeypatch, name) -> None:
+    client.peers = [peer("Relay 2")]
+    assert run(monkeypatch, name, "ver") == 1
+    assert client.calls == []
+
+
+def test_the_radio_is_freed_when_logging_out_fails(client, monkeypatch) -> None:
+    def fail(_name: str) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(client, "logout_from_repeater", fail)
+    assert run(monkeypatch, "Relay 2", "get advert.interval") == 1
+    assert "disconnect" in client.calls
+
+
+def test_sigterm_frees_the_radio(client, monkeypatch) -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr(
+        client, "send_repeater_command", lambda *_: signal.raise_signal(signal.SIGTERM)
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        run(monkeypatch, "Relay 2", "ver")
+    assert exit_info.value.code == 143
+    assert client.radio_calls[-2:] == ["logout", "disconnect"]
+    assert signal.getsignal(signal.SIGTERM) is before

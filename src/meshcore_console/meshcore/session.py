@@ -514,12 +514,6 @@ class OpenHopCoreSession:
         self._hw_thread_ids = frozenset(post_threads - pre_threads)
 
     async def stop(self) -> None:
-        if self._event_service is not None and self._event_subscriber is not None:
-            try:
-                self._event_service.unsubscribe_all(self._event_subscriber)
-            except Exception:
-                pass
-
         if self._node is not None:
             self._log("stopping node")
             result = self._node.stop()
@@ -533,6 +527,13 @@ class OpenHopCoreSession:
             try:
                 await asyncio.wait_for(self._node_task, timeout=2.0)
             except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
+
+        # Only now: a message the node still took in was acknowledged.
+        if self._event_service is not None and self._event_subscriber is not None:
+            try:
+                self._event_service.unsubscribe_all(self._event_subscriber)
+            except Exception:
                 pass
 
         # Best-effort radio cleanup for reconnect stability on Linux GPIO/SPI.
@@ -577,12 +578,6 @@ class OpenHopCoreSession:
         # Brief settle for the kernel to fully release GPIO lines.
         gc.collect()
         await self._poll_hw_threads(timeout=3.0)
-
-        while not self._event_queue.empty():
-            try:
-                self._event_queue.get_nowait()
-            except queue.Empty:
-                break
 
     def close(self) -> None:
         """Release the session's own database connection.  The client makes a

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import threading
 import time
 
 import pytest
 
 from meshcore_console.meshcore.db import open_db
+from meshcore_console.mock import MockOpenHopCoreSession
 
 
 def _client(tmp_path, monkeypatch):
@@ -16,7 +18,6 @@ def _client(tmp_path, monkeypatch):
     from meshcore_console.meshcore.client import MeshcoreClient
     from meshcore_console.meshcore.config import runtime_config_from_settings
     from meshcore_console.meshcore.settings import MeshcoreSettings
-    from meshcore_console.mock import MockOpenHopCoreSession
 
     db_conn = open_db(str(tmp_path / "test.db"))
     monkeypatch.setattr(client_mod, "open_db", lambda *a, **k: db_conn)
@@ -136,3 +137,63 @@ def test_replaced_sessions_release_their_database(tmp_path, monkeypatch) -> None
     monkeypatch.setattr(client, "_new_session", lambda: old.__class__(old.config))
     client.update_settings(client._settings)  # disconnected: prepares a new session
     assert closed == [1] and client._session is not old
+
+
+def test_ctrl_c_while_connecting_stops_the_half_started_session(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path, monkeypatch)
+    client._openhop_available = True
+    client._config.hardware = None
+    failed = client._session
+    order: list[str] = []
+
+    async def slow_start() -> None:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            order.append("start cancelled")
+            raise
+
+    async def stop() -> None:
+        order.append("stopped")
+
+    monkeypatch.setattr(failed, "start", slow_start)
+    monkeypatch.setattr(failed, "stop", stop)
+    monkeypatch.setattr(client, "_new_session", lambda: failed.__class__(failed.config))
+    result = concurrent.futures.Future.result
+    waits: list[int] = []
+
+    def interrupted(self, timeout=None):
+        waits.append(1)
+        if len(waits) > 1:
+            return result(self, timeout)
+        time.sleep(0.1)  # start() is running by now
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(concurrent.futures.Future, "result", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        client.connect()
+    assert order == ["start cancelled", "stopped"]
+    client._shutdown_loop()
+
+
+def test_a_message_that_arrives_while_disconnecting_is_stored(tmp_path, monkeypatch) -> None:
+    """It was already acknowledged: its sender will not send it again."""
+    from meshcore_console.meshcore.config import runtime_config_from_settings
+    from meshcore_console.meshcore.session import OpenHopCoreSession
+    from meshcore_console.meshcore.settings import MeshcoreSettings
+
+    client = _client(tmp_path, monkeypatch)
+    session = OpenHopCoreSession(runtime_config_from_settings(MeshcoreSettings()))
+    client._session, client._connected = session, True
+    monkeypatch.setattr(client, "_new_session", lambda: MockOpenHopCoreSession(session.config))
+
+    class Node:
+        def stop(self) -> None:
+            data = {"sender_name": "Bob", "message_text": "just in time", "txt_type": 0}
+            session._event_queue.put({"type": "mesh.message.new", "data": data})
+
+    session._node = Node()
+    client.disconnect()
+    client.poll_events()
+    assert [m.body for m in client.list_messages()] == ["just in time"]
+    assert [m.body for m in client._message_store.get_all()] == ["just in time"]
