@@ -45,9 +45,14 @@ def main() -> int:
 
         return run()
 
+    from meshcore_console import repeater_cli
     from meshcore_console.radio_cli import _async_main
 
     try:
+        if args.command == "repeater":
+            # Not under asyncio.run(): it turns Ctrl+C into a task cancellation,
+            # which a prompt waiting for input never sees.
+            return repeater_cli.run(args)
         return asyncio.run(_async_main(args))
     except TimeoutError:
         print(

@@ -144,6 +144,7 @@ All commands below assume you are inside `nix develop`.
 | `uv run pytest` | Run tests |
 | `uv run meshcore-console doctor` | Validate radio hardware |
 | `uv run meshcore-console listen` | Listen for mesh events (headless) |
+| `uv run meshcore-console repeater <name>` | Repeater command line over the radio (headless) |
 
 ### Environment Variables
 

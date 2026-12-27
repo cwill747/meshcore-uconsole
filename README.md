@@ -154,6 +154,11 @@ reset or adjustable flood/direct retransmit delay factors.
 | `meshcore-console doctor` | Validate SPI/GPIO configuration and radio hardware connectivity |
 | `meshcore-console listen` | Listen for mesh packets and print decoded events to stdout |
 | `meshcore-console send` | Send a direct message to a named peer |
+| `meshcore-console repeater <name> [command]` | Log in to a repeater and use its command line |
+
+`meshcore-console repeater "Hill Top"` opens a session that ends with `exit`. Add a command, such
+as `get advert.interval`, to print one reply and exit. Close or disconnect the app first: only one
+program can use the radio. The password saved in the app is used, or you are asked for it.
 
 ### Send and schedule adverts
 
