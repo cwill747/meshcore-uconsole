@@ -875,6 +875,9 @@ class SettingsTab(_RemoteTab):
             "Fill latitude/longitude from the repeater's own GPS (firmware v1.19 or newer)"
         )
         identity.extra.append(self._remote_gps_btn)
+        for f in identity.fields:
+            if f.setting.key in ("lat", "lon"):
+                f.widget.connect("changed", self._on_position_edited)
         self._advert_check = Gtk.CheckButton.new_with_label("Advert after apply")
         self._advert_check.set_tooltip_text(
             "Flood an advert so others see the new name or position"
@@ -1073,6 +1076,12 @@ class SettingsTab(_RemoteTab):
         fields["lat"].widget.set_text(f"{position[0]:.6f}")
         fields["lon"].widget.set_text(f"{position[1]:.6f}")
         identity.note.set_text("Position filled in; Apply sends it.")
+
+    def _on_position_edited(self, _entry: Gtk.Entry) -> None:
+        """The GPS label describes the position it was filled in with, no other."""
+        lat = next(f for f in self._groups[0].fields if f.setting.key == "lat")
+        if lat.result.get_text().startswith("Filled in from GPS"):
+            lat.set_result("")
 
     def _use_remote_position(self) -> None:
         """Only fills the fields in: the user sees the position, and Apply sends

@@ -222,3 +222,15 @@ def test_the_age_of_a_filled_in_position_outlives_a_failed_retry(form, monkeypat
     assert field(identity, "lat").widget.get_text() == "51.300000"
     assert "2h ago" in field(identity, "lat").result.get_text()
     assert "No reply" in identity.note.get_text()
+
+
+@pytest.mark.parametrize("key", ["lat", "lon"])
+def test_the_gps_label_goes_when_the_position_is_replaced(form, key) -> None:
+    _service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    tab.load_group(identity)
+    tab._use_remote_position()
+    label = field(identity, "lat").result
+    assert "from GPS" in label.get_text()
+    field(identity, key).widget.set_text("48.1")
+    assert label.get_text() == ""
