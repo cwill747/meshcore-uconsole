@@ -299,11 +299,13 @@ def seed_contacts(session: OpenHopCoreSession) -> None:
             )
 
 
-def read_secret(prompt: str = "Channel secret (hex): ") -> str:
+def read_secret(prompt: str = "Channel secret (hex): ", *, strip: bool = True) -> str:
     """A secret from a hidden prompt, or from stdin when it is piped."""
     if sys.stdin.isatty():
-        return getpass.getpass(prompt).strip()
-    return sys.stdin.readline().strip()
+        secret = getpass.getpass(prompt)
+    else:
+        secret = sys.stdin.readline().rstrip("\r\n")
+    return secret.strip() if strip else secret
 
 
 def _import_channel(name: str, secret: str) -> int:
