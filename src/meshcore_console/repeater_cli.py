@@ -228,7 +228,10 @@ def run(args: argparse.Namespace) -> int:
                 client.logout_from_repeater(peer.display_name)
         finally:
             try:
-                client.disconnect()
+                try:
+                    _store_events(client)  # some need the radio's identity
+                finally:
+                    client.disconnect()
                 _store_events(client)
             finally:
                 for signum, handler in previous.items():
