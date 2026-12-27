@@ -21,6 +21,7 @@ REFUSAL = re.compile(
     r"|(board|bridge) not supported|null$",
     re.IGNORECASE,
 )
+SETS_PASSWORD = re.compile(r"(password|set (guest|ro)\.password) +\S")
 
 
 class CliError(Exception):
@@ -130,9 +131,10 @@ def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
 
 
 def _trimmed(line: str) -> str:
-    """A command without the spaces around it, but for those of a new password."""
+    """A command without the spaces around it, but for those of a new password.
+    Without a password, firmware would take the space for an empty one."""
     line = line.lstrip()
-    return line if "password " in line else line.rstrip()
+    return line if SETS_PASSWORD.match(line) else line.rstrip()
 
 
 def _session(client: MeshcoreClient, peer: Peer) -> None:

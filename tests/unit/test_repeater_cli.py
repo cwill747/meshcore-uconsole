@@ -345,6 +345,24 @@ def test_spaces_belong_to_a_password(client, monkeypatch) -> None:
     assert client.radio_calls[1:4] == ["login Relay 2  old ", "password new ", "ver"]
 
 
+@pytest.mark.parametrize(
+    ("typed", "sent"),
+    [
+        ("password ", "password"),  # firmware would take it for an empty password
+        ("password    ", "password"),
+        ("set guest.password ", "set guest.password"),
+        ("set guest.password g ", "set guest.password g "),
+        ("set ro.password  r", "set ro.password  r"),
+        ("set owner.info ask for the password ", "set owner.info ask for the password"),
+        ("  get password ", "get password"),
+    ],
+)
+def test_only_a_real_password_keeps_its_spaces(client, monkeypatch, typed, sent) -> None:
+    run(monkeypatch, "Relay 2", typed=f"{typed}\n")
+    run(monkeypatch, "Relay 2", typed)
+    assert [call for call in client.radio_calls if "password" in call] == [sent, sent]
+
+
 def test_unexpected_errors_stay_out_of_stdout(client, monkeypatch, capsys) -> None:
     client.connect_error = RuntimeError("no radio")
     assert run(monkeypatch, "Relay 2", "ver") == 1
