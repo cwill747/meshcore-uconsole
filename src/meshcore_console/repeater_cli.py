@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 # How firmware says no; it has no common form for it.
 REFUSAL = re.compile(
-    r"\?\?|unknown|\(?err\b|error|can't |invalid |no custom var|gps provider not found"
+    r"\?\?|unknown|\(?err\b|error|can't |invalid |no custom var|gps (provider|toggle) not found"
     r"|(board|bridge) not supported",
     re.IGNORECASE,
 )
@@ -100,6 +100,9 @@ def _without_password(reply: str) -> str:
 
 def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
     """Send one command and print its reply. False if refused or unanswered."""
+    if "\0" in command:  # sent only up to there, which is another command
+        _status("error: the command contains a NUL character.")
+        return False
     words = command.split()
     if len(words) > 1 and words[0].startswith("region") and words[1] == "load":
         # The repeater would take every later command for a region, until an
@@ -109,6 +112,9 @@ def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
     try:
         # The name changes if the repeater's advert brings a new one.
         result = client.send_repeater_command(peer.display_name, command)
+    except ValueError as exc:  # too long for a packet: nothing was sent
+        _status(f"error: {exc}")
+        return False
     except TimeoutError:
         result = {"success": False, "reason": "Command response timeout"}
     _store_events(client)

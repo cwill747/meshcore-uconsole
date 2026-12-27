@@ -218,6 +218,7 @@ def test_text_from_the_air_cannot_drive_the_terminal(client, monkeypatch, capsys
         "can't find custom var",
         "Can't find GPS",
         "gps provider not found",
+        "gps toggle not found",
         "Invalid extra SF config",
         "Board not supported",
     ],
@@ -240,13 +241,23 @@ def test_a_changed_password_is_not_shown(client, monkeypatch, capsys) -> None:
     assert "password now: ***" in out and "s3cret" not in out + err
 
 
-@pytest.mark.parametrize("command", ["region load", " region  load x"])
-def test_region_load_is_never_sent(client, monkeypatch, capsys, command) -> None:
+@pytest.mark.parametrize("command", ["region load", " region  load x", "region load\0", "ver\0x"])
+def test_region_load_and_cut_off_commands_are_never_sent(
+    client, monkeypatch, capsys, command
+) -> None:
     """It would leave the repeater taking every later command for a region."""
     assert run(monkeypatch, "Relay 2", typed=f"{command}\n") == 0
-    assert not any("load" in call for call in client.calls)
-    assert "serial" in capsys.readouterr().err
-    assert run(monkeypatch, "Relay 2", "region", "load") == 1
+    assert client.radio_calls == ["connect", "login Relay 2 hunter2", "logout", "disconnect"]
+    assert "error: " in capsys.readouterr().err
+    assert run(monkeypatch, "Relay 2", *command.split()) == 1
+
+
+def test_a_command_too_long_to_send_leaves_the_session_open(client, monkeypatch, capsys) -> None:
+    client.replies["long"] = ValueError("text too long")  # as openhop_core's packet builder
+    assert run(monkeypatch, "Relay 2", typed="long\nget advert.interval\n") == 0
+    out, err = capsys.readouterr()
+    assert "120\n" in out and "text too long" in err
+    assert run(monkeypatch, "Relay 2", "long") == 1
 
 
 def test_commands_need_an_admin_login(client, monkeypatch, capsys) -> None:
