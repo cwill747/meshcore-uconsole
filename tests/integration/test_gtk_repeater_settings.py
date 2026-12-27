@@ -4,7 +4,7 @@ import gi
 import pytest
 
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gtk
+from gi.repository import Adw, Gdk, GLib, Gtk
 
 from meshcore_console.meshcore import repeater_settings as rs
 from meshcore_console.mock import MockMeshcoreClient
@@ -14,10 +14,12 @@ pytestmark = pytest.mark.skipif(Gdk.Display.get_default() is None, reason="needs
 
 
 class InlineJobs:
-    """RepeaterJobs without the thread."""
+    """RepeaterJobs without the thread: ``done`` still runs from the main loop,
+    after the tab has disabled its buttons."""
 
     def run(self, work, done) -> bool:
-        done(work(), None)
+        result = work()
+        GLib.idle_add(lambda: done(result, None) or False)
         return True
 
 
@@ -27,6 +29,15 @@ def form():
     service = MockMeshcoreClient()
     service.login_to_repeater("Relay", "pw")
     tab = SettingsTab(service, InlineJobs())
+    start = tab._start
+
+    def start_and_finish(*args) -> bool:
+        started = start(*args)
+        while GLib.MainContext.default().iteration(False):
+            pass
+        return started
+
+    tab._start = start_and_finish
     tab.set_repeater("Relay", service.get_repeater_login_state("Relay"))
     groups = {g.title: g for g in tab._groups}
     return service, tab, groups
@@ -151,3 +162,25 @@ def test_saving_the_gps_position_keeps_typed_coordinates(form) -> None:
     tab._save_gps_position()
     assert lat.widget.get_text() == "48.1" and lat.change() == "48.1"
     assert lon.widget.get_text() == "12.374820" and lon.change() is None
+
+
+@pytest.mark.parametrize("lost", ["gps setloc", "get lon"])
+def test_an_unconfirmed_position_must_be_loaded_before_apply(form, monkeypatch, lost) -> None:
+    """The old coordinates may be gone: putting them back must not be "unchanged"."""
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    tab.load_group(identity)
+    name, lat = field(identity, "name"), field(identity, "lat")
+    old = lat.widget.get_text()
+    name.widget.set_text("Draft")
+    drop(service, monkeypatch, lost, executed=True)
+    tab._save_gps_position()
+    assert not identity.apply_btn.get_sensitive()
+
+    monkeypatch.undo()
+    tab.load_group(identity)
+    assert identity.apply_btn.get_sensitive()
+    assert name.change() == "Draft"
+    assert lat.widget.get_text() == "51.340512" and lat.change() is None
+    lat.widget.set_text(old)
+    assert lat.change() == old

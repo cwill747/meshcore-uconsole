@@ -1277,7 +1277,7 @@ class MeshcoreClient(MeshcoreService):
                     "data": {
                         "peer_name": sender_name,
                         "late": True,
-                        "response_text": strip_cli_tag(message_text),
+                        "response_text": redact("", strip_cli_tag(message_text))[1],
                     },
                 }
             )

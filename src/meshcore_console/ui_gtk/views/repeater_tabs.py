@@ -804,6 +804,7 @@ class _Group(Gtk.Box):
         self.title = title
         self.fields = [_Field(s) for s in rs.SETTINGS if s.group == title]
         self.loaded = False
+        self.outdated = False  # the repeater may have changed since: Load before Apply
 
         head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         heading = Gtk.Label(label=title)
@@ -832,8 +833,14 @@ class _Group(Gtk.Box):
             self.grid.attach(f.result, 1, 2 * i + 1, 1, 1)
         self.append(self.grid)
 
+    def require_load(self) -> None:
+        """What was read may no longer hold.  Edits stay, also through Load."""
+        self.loaded, self.outdated = False, True
+        self.apply_btn.set_sensitive(False)
+        self.note.set_text("The saved position may have changed. Load again before Apply.")
+
     def reset(self) -> None:
-        self.loaded = False
+        self.loaded = self.outdated = False
         self.apply_btn.set_sensitive(False)
         self.grid.set_visible(False)
         self.note.set_text("")
@@ -949,9 +956,13 @@ class SettingsTab(_RemoteTab):
                     for w in f.parts:
                         w.set_visible(False)
                 elif key in result.values:
-                    f.show(result.values[key])
+                    if group.outdated:
+                        f.follow(result.values[key])
+                    else:
+                        f.show(result.values[key])
                     f.set_result(result.details.get(key, ""))
             group.loaded = result.failed is None
+            group.outdated = group.outdated and not group.loaded
             group.apply_btn.set_sensitive(group.loaded)
             if result.failed:
                 group.note.set_text(f"No usable reply for {result.failed}; stopped. Load again.")
@@ -1082,6 +1093,8 @@ class SettingsTab(_RemoteTab):
                 for f in self._groups[0].fields:
                     if f.setting.key in ("lat", "lon"):
                         f.follow(result.position[f.setting.key == "lon"])
+            if result.unconfirmed and self._groups[0].loaded:
+                self._groups[0].require_load()
             if result.fix_age:
                 now = self._binding()
                 self._confirm(

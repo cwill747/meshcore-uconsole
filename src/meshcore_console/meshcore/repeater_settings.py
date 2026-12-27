@@ -105,11 +105,11 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "Location in adverts",
         GPS,
         "choice",
-        help="Which position adverts carry: none, the live GPS position, or the latitude and "
+        help="Which position adverts carry: none, the last one from GPS, or the latitude and "
         "longitude saved under Identity & location. Anyone who hears an advert can read it. "
         "Default: saved position.",
         choices=("none", "share", "prefs"),
-        labels=("None", "Live GPS position", "Saved position"),
+        labels=("None", "Last GPS position", "Saved position"),
         get_command="gps advert",
         set_prefix="gps advert",
         requires="gps",
@@ -532,6 +532,7 @@ class SavedPosition:
     note: str  # what to tell the user
     position: tuple[str, str] | None = None  # read back from the repeater
     fix_age: str = ""  # not saved, because the position is this old
+    unconfirmed: bool = False  # sent, but not read back: the old one may be gone
 
 
 def save_gps_position(run: RunCommand, accept_old: bool = False) -> SavedPosition:
@@ -550,12 +551,13 @@ def save_gps_position(run: RunCommand, accept_old: bool = False) -> SavedPositio
         return SavedPosition("Nothing was saved.", fix_age=age[1])
     reply = run("gps setloc")
     if not reply.get("success"):
-        return SavedPosition("No reply; Load Identity & location to see if it was saved.")
+        return SavedPosition("No reply; Load Identity & location to check.", unconfirmed=True)
     if not set_succeeded(reply.get("response_text")):
         return SavedPosition(reply.get("response_text") or "Not saved.")
     saved = read_settings(run, ["lat", "lon"]).values
     if len(saved) < 2:
-        return SavedPosition("Saved, but the repeater did not confirm the position.")
+        note = "Saved, but not read back; Load Identity & location to see it."
+        return SavedPosition(note, unconfirmed=True)
     position = (saved["lat"], saved["lon"])
     return SavedPosition(f"Saved position: {', '.join(position)}", position)
 

@@ -354,3 +354,11 @@ def test_a_password_change_leaves_no_password_in_the_events(tmp_path, monkeypatc
         assert result["response_text"] == "password now: hunter2"  # Settings checks it
     assert sent == ["password hunter2", "set ro.password hunter2"]
     assert "hunter2" not in repr(client._event_buffer)
+
+
+def test_a_password_echo_that_arrives_late_is_hidden(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    data = {"peer_name": "Bergblick", "txt_type": 1, "message_text": "a1|password now: hunter2"}
+    client._process_message_event(data, "mesh.message.new")
+    shown = [e["data"] for e in client._event_buffer if e["data"].get("late")]
+    assert [d["response_text"] for d in shown] == ["***"]
