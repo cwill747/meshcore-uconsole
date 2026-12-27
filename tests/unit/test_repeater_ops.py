@@ -278,7 +278,7 @@ def test_cli_tags_change_per_command_and_strip_off() -> None:
     tags = [next_cli_tag() for _ in range(3)]
     assert len(set(tags)) == 3
     assert all(len(t) == 2 and t.isalnum() and t == t.lower() for t in tags)
-    assert strip_cli_tag(f"{tags[0]}|> 869.618") == "> 869.618"
+    assert strip_cli_tag(f"{tags[0]}|OK") == "OK"
     assert strip_cli_tag("> 869.618") == "> 869.618"
 
 
@@ -402,3 +402,11 @@ def test_a_password_that_arrives_late_is_hidden(command) -> None:
     assert send(cli_node("k3|> hunter2")[0], command, "k3")["response_text"] == "> hunter2"
     send(cli_node()[0], "get af", "k3")
     assert strip_cli_tag("k3|> 1.0") == "> 1.0"
+
+
+def test_a_value_asked_for_before_a_restart_is_hidden(monkeypatch) -> None:
+    from meshcore_console.meshcore import operations
+
+    monkeypatch.setattr(operations, "_reads_password", {})
+    assert operations.strip_cli_tag("k3|> hunter2") == "***"  # it may be a password
+    assert operations.strip_cli_tag("k3|OK") == "OK"
