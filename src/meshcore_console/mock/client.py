@@ -536,6 +536,8 @@ class MockMeshcoreClient(MeshcoreService):
             gps[""] = what
         elif value:
             gps[what] = value
+            if what == "period":
+                gps[""] = "on"  # as firmware does
         elif what in gps:
             on = "on, active, 9 sats 5s ago, continuous"
             return f"> {gps[what]}" if what else f"> {on if gps[''] == 'on' else 'off, continuous'}"

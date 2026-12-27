@@ -77,3 +77,77 @@ def test_every_field_has_a_hint(form) -> None:
             assert f.setting.help in f.widget.get_tooltip_text()
             hint = f.info.get_popover().get_child()
             assert hint.measure(Gtk.Orientation.HORIZONTAL, -1).natural < 500
+
+
+def test_a_typed_password_never_reaches_another_repeater(form) -> None:
+    service, tab, groups = form
+    access = groups[rs.ACCESS]
+    tab.load_group(access)
+    field(access, "ro.password").widget.set_text("for-relay")
+    service.login_to_repeater("Other", "pw")
+    tab.set_repeater("Other", service.get_repeater_login_state("Other"))
+    tab.load_group(access)
+    tab.apply_group(access)
+    assert field(access, "ro.password").widget.get_text() == ""
+    assert service._mock_repeater_settings["ro.password"] == ""
+
+
+def drop(service, monkeypatch, lost: str, *, executed: bool) -> list[str]:
+    """Lose the reply to ``lost``, whether or not the repeater carried it out."""
+    real, sent = service.send_repeater_command, []
+
+    def send(peer: str, command: str) -> dict:
+        sent.append(command)
+        if command == lost:
+            if executed:
+                real(peer, command)
+            return {"success": False, "reason": "Command response timeout"}
+        return real(peer, command)
+
+    monkeypatch.setattr(service, "send_repeater_command", send)
+    return sent
+
+
+def test_an_unconfirmed_switch_is_sent_again(form, monkeypatch) -> None:
+    """Period saved (GPS on), "gps off" lost: going back to On must still count."""
+    service, tab, groups = form
+    gps = groups[rs.GPS]
+    tab.load_group(gps)
+    sent = drop(service, monkeypatch, "gps off", executed=False)
+    field(gps, "gps.period").widget.set_selected(2)
+    switch = field(gps, "gps").widget
+    switch.set_active(False)
+    tab.apply_group(gps)
+    assert sent == ["gps period 3600", "gps off"]
+    switch.set_active(True)
+    tab.apply_group(gps)
+    assert sent[2:] == ["gps on"]
+    tab.apply_group(gps)
+    assert len(sent) == 3  # confirmed: nothing left to send
+
+
+def test_a_lost_interval_reply_leaves_gps_as_shown(form, monkeypatch) -> None:
+    """The interval was saved and turned GPS on, but its reply was lost."""
+    service, tab, groups = form
+    service.send_repeater_command("Relay", "gps off")
+    gps = groups[rs.GPS]
+    tab.load_group(gps)
+    sent = drop(service, monkeypatch, "gps period 3600", executed=True)
+    field(gps, "gps.period").widget.set_selected(2)
+    tab.apply_group(gps)
+    assert service._mock_repeater_gps[""] == "on"
+    monkeypatch.undo()
+    tab.apply_group(gps)
+    assert sent == ["gps period 3600"]
+    assert not field(gps, "gps").widget.get_active()
+    assert service._mock_repeater_gps[""] == "off"
+
+
+def test_saving_the_gps_position_keeps_typed_coordinates(form) -> None:
+    _service, tab, groups = form
+    tab.load_group(groups[rs.IDENTITY])
+    lat, lon = (field(groups[rs.IDENTITY], key) for key in ("lat", "lon"))
+    lat.widget.set_text("48.1")
+    tab._save_gps_position()
+    assert lat.widget.get_text() == "48.1" and lat.change() == "48.1"
+    assert lon.widget.get_text() == "12.374820" and lon.change() is None

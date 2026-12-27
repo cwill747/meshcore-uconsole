@@ -175,6 +175,8 @@ NEW_FIX, NEW_NO_FIX = (
         ("gps", "gps provider not found", rs.UNSUPPORTED),
         ("gps", "Error, gps provider not found", rs.UNSUPPORTED),
         ("gps", "Unknown command", rs.UNSUPPORTED),
+        ("gps", "Can't find GPS", rs.UNSUPPORTED),  # to v1.18
+        ("gps", "on, deactivated, no fix, 0 sats", "off"),  # powered, but switched off
         ("gps.advert", "> prefs", "prefs"),
         ("gps.period", "> 0 (continuous)", "0"),
         ("gps.period", "> 3600", "3600"),
@@ -213,7 +215,7 @@ def test_settings_with_their_own_commands() -> None:
 
 
 def test_without_gps_nothing_else_about_gps_is_asked() -> None:
-    run, sent = _runner({"gps": "gps provider not found"})
+    run, sent = _runner({"gps": "Can't find GPS"})
     result = rs.read_settings(run, ["gps", "gps.advert", "gps.period"])
     assert result.unsupported == ["gps", "gps.advert", "gps.period"]
     assert sent == ["gps"]
@@ -267,20 +269,20 @@ def test_gps_switch_is_sent_last() -> None:
     assert rs.in_sending_order(changes) == changes[::-1]
 
 
-@pytest.mark.parametrize("status", [OLD_FIX, NEW_FIX])
+@pytest.mark.parametrize("status", [OLD_FIX, "> on, active, 9 sats 5s ago, continuous"])
 def test_gps_position_is_saved_and_read_back(status: str) -> None:
     run, _ = _runner(
         {"gps": status, "gps setloc": "ok", "get lat": "> 51.3397", "get lon": "> 12.3731"}
     )
-    note, position = rs.save_gps_position(run)
-    assert position == ("51.3397", "12.3731")
-    assert "51.3397" in note
+    saved = rs.save_gps_position(run)
+    assert saved.position == ("51.3397", "12.3731")
+    assert "51.3397" in saved.note
 
 
 @pytest.mark.parametrize("status", [OLD_NO_FIX, NEW_NO_FIX, "off", "> off, continuous", None])
 def test_gps_position_is_not_saved_without_a_fix(status: str | None) -> None:
     run, sent = _runner({"gps": status})
-    assert rs.save_gps_position(run)[1] is None
+    assert rs.save_gps_position(run).position is None
     assert sent == ["gps"]
 
 
@@ -288,3 +290,74 @@ def test_a_value_left_alone_never_blocks_apply() -> None:
     """Firmware reports values it would refuse: 255 = "same as flood.max"."""
     assert rs.changed_value(rs.BY_KEY["flood.max.unscoped"], "255", "255") is None
     assert rs.changed_value(rs.BY_KEY["advert.interval"], "2", "2") is None
+
+
+def test_an_old_gps_position_is_saved_only_when_accepted() -> None:
+    replies = {"gps": NEW_FIX, "gps setloc": "OK", "get lat": "> 51.3", "get lon": "> 12.3"}
+    run, sent = _runner(replies)
+    saved = rs.save_gps_position(run)
+    assert (saved.position, saved.fix_age) == (None, "2h")
+    assert sent == ["gps"]
+    assert rs.save_gps_position(run, accept_old=True).position == ("51.3", "12.3")
+
+
+def test_hiding_the_position_works_without_gps() -> None:
+    """v1.19 has the policy on every board, "gps advert" only on GPS boards."""
+    keys = ["gps", "gps.advert", "advert.loc", "gps.period"]
+    run, _ = _runner({"gps": "Error, gps provider not found", "get advert.loc": "> prefs"})
+    assert rs.read_settings(run, keys).values == {"advert.loc": "prefs"}
+    run, sent = _runner({"gps": "off", "gps advert": "> none", "gps period": "> 0 (continuous)"})
+    assert "advert.loc" in rs.read_settings(run, keys).unsupported
+    assert "get advert.loc" not in sent
+
+
+@pytest.mark.parametrize("text", ["nan", "inf", "-inf"])
+def test_only_finite_numbers_are_sent(text: str) -> None:
+    for setting in rs.SETTINGS:
+        if setting.kind in ("int", "float"):
+            with pytest.raises(ValueError):
+                rs.validate(setting, text)
+
+
+def test_duty_cycle_stays_where_every_radio_profile_can_still_answer() -> None:
+    assert rs.validate(rs.BY_KEY["dutycycle"], "10") == "10"
+    for key, value in (("dutycycle", "9"), ("af", "9.5")):
+        with pytest.raises(ValueError):
+            rs.validate(rs.BY_KEY[key], value)
+
+
+def test_a_blank_password_is_refused_not_sent_as_empty() -> None:
+    """v1.19 takes "set ro.password " for turning read-only logins off."""
+    for key in ("ro.password", "guest.password"):
+        for text in ("   ", " lead", "trail "):
+            with pytest.raises(ValueError):
+                rs.changed_value(rs.BY_KEY[key], None, text)
+
+
+def test_a_lost_connection_counts_as_no_reply() -> None:
+    def run(command: str) -> dict:
+        if command == "gps period 900":
+            return {"success": True, "response_text": "OK"}
+        raise TimeoutError
+
+    changes = [("gps period 900", "gps.period"), ("gps off", "gps")]
+    results = rs.apply_settings(run, changes)
+    assert [(r.key, r.ok, r.answered) for r in results] == [
+        ("gps.period", True, True),
+        ("gps", False, False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "reply", "shown"),
+    [
+        ("set ro.password hunter2", "OK", ("set ro.password ***", "OK")),
+        ("set guest.password a b", "OK", ("set guest.password ***", "OK")),
+        ("get ro.password", "> hunter2", ("get ro.password", "***")),
+        ("password hunter2", "password now: hunter2", ("password ***", "***")),
+        ("get lat", "> 51.3", ("get lat", "> 51.3")),
+        ("set ro.password hunter2", None, ("set ro.password ***", None)),
+    ],
+)
+def test_passwords_stay_out_of_events(command: str, reply: str | None, shown: tuple) -> None:
+    assert rs.redact(command, reply) == shown

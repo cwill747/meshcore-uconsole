@@ -51,6 +51,7 @@ from meshcore_console.meshcore.logging_setup import install_radio_error_handler
 from meshcore_console.meshcore.operations import strip_cli_tag
 from meshcore_console.meshcore.text import repair_utf8
 from meshcore_console.meshcore.packet_store import PacketStore
+from meshcore_console.meshcore.repeater_settings import redact
 from meshcore_console.meshcore.repeater_store import RepeaterPasswordStore
 from meshcore_console.meshcore.session import OpenHopCoreSession
 from meshcore_console.meshcore.settings import MeshcoreSettings
@@ -1547,7 +1548,9 @@ class MeshcoreClient(MeshcoreService):
         # already have taken effect. Each send allocates a new timestamp and tag.
         if (
             result.get("reason") == "Command response timeout"
-            and re.fullmatch(r"ver|clock|get [a-zA-Z0-9_.-]+", command.strip())
+            and re.fullmatch(
+                r"ver|clock|gps( advert| period)?|powersaving|get [a-zA-Z0-9_.-]+", command.strip()
+            )
             and self.get_repeater_login_state(peer_name) is login
         ):
             logger.debug("No reply to tagged read; retrying once under the same login")
@@ -1557,6 +1560,7 @@ class MeshcoreClient(MeshcoreService):
             stray.extend(result.get("stray_replies", ()))
             result["stray_replies"] = stray
         for text in stray:
+            text = redact("", text)[1]
             # replies to earlier commands that came in while this one waited
             self._append_event(
                 {
@@ -1564,14 +1568,15 @@ class MeshcoreClient(MeshcoreService):
                     "data": {"peer_name": peer_name, "late": True, "response_text": text},
                 }
             )
+        shown_command, shown_reply = redact(command, result.get("response_text"))
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
                 "data": {
                     "peer_name": peer_name,
-                    "command": command,
+                    "command": shown_command,
                     "success": result.get("success"),
-                    "response_text": result.get("response_text"),
+                    "response_text": shown_reply,
                 },
             }
         )

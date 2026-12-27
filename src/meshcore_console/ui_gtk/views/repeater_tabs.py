@@ -369,7 +369,7 @@ class OverviewTab(_RemoteTab):
             "The repeater announces itself to direct neighbours only (zero hop)"
         )
         self._clear_btn = _button("Clear stats", self._confirm_clear_stats)
-        self._clear_btn.set_tooltip_text("Set the packet and airtime counters back to zero")
+        self._clear_btn.set_tooltip_text("Set the packet counters back to zero")
         self._admin_btns = (
             self._clock_btn,
             self._advert_btn,
@@ -451,7 +451,7 @@ class OverviewTab(_RemoteTab):
         bound = self._binding()
         self._confirm(
             "Clear the statistics?",
-            "The repeater's packet and airtime counters go back to zero.",
+            "The repeater's packet counters go back to zero. Uptime and airtime stay.",
             "Clear",
             lambda: self._command("clear stats", bound),
         )
@@ -683,6 +683,7 @@ class _Field:
     def __init__(self, setting: rs.RepeaterSetting) -> None:
         self.setting = setting
         self.loaded: str | None = None
+        self.unconfirmed = False  # sent without a reply: either value may hold
         self.label = _cell(setting.label)
         self.result = _muted("")
         self.widget = self._make_widget()
@@ -735,8 +736,26 @@ class _Field:
         entry.set_hexpand(True)
         return entry
 
+    def saved(self, value: str) -> None:
+        """The repeater has ``value`` now, whatever the editor shows."""
+        self.loaded, self.unconfirmed = value, False
+
+    def follow(self, value: str) -> None:
+        """The repeater changed to ``value`` on its own: show it, unless the
+        user has edited the field meanwhile."""
+        if self.loaded is not None and self.text() == rs.display_value(self.setting, self.loaded):
+            self.show(value)
+        else:
+            self.saved(value)
+
+    def reset(self) -> None:
+        """Forget the repeater's value, and a typed password with it."""
+        self.loaded, self.unconfirmed = None, False
+        if self.setting.kind == "secret":
+            self.widget.set_text("")
+
     def show(self, value: str) -> None:
-        self.loaded = value
+        self.saved(value)
         w, s = self.widget, self.setting
         if isinstance(w, Gtk.Switch):
             w.set_active(value == "on")
@@ -763,7 +782,10 @@ class _Field:
 
     def change(self) -> str | None:
         """The value to send, None if unchanged; ValueError if invalid."""
-        return rs.changed_value(self.setting, self.loaded, self.text())
+        value = rs.changed_value(self.setting, self.loaded, self.text())
+        if value is None and self.unconfirmed and self.loaded is not None and self.text():
+            return rs.validate(self.setting, self.text())
+        return value
 
     def set_result(self, text: str, error: bool = False) -> None:
         self.result.set_text(text)
@@ -816,7 +838,7 @@ class _Group(Gtk.Box):
         self.grid.set_visible(False)
         self.note.set_text("")
         for f in self.fields:
-            f.loaded = None
+            f.reset()
             f.set_result("")
             for w in f.parts:
                 w.set_visible(True)
@@ -857,13 +879,13 @@ class SettingsTab(_RemoteTab):
         identity.extra.set_visible(True)
 
         self._gps = next(g for g in self._groups if g.title == rs.GPS)
-        self._setloc_btn = _button("Save GPS position", self._save_gps_position)
+        self._setloc_btn = _button("Save GPS position", lambda: self._save_gps_position())
         self._setloc_btn.set_tooltip_text(
-            "Make the repeater's current GPS position its saved latitude and longitude"
+            "Make the repeater's GPS position its saved latitude and longitude"
         )
         self._gps_sync_btn = _button("Sync clock from GPS", self._sync_clock_from_gps)
         self._gps_sync_btn.set_tooltip_text(
-            "Set the repeater's clock from GPS, at the next fix if it has none now"
+            "Ask the repeater to set its clock once GPS has a position"
         )
         self._gps.extra.append(self._setloc_btn)
         self._gps.extra.append(self._gps_sync_btn)
@@ -936,7 +958,7 @@ class SettingsTab(_RemoteTab):
             else:
                 no_gps = group is self._gps and "gps" in result.unsupported
                 group.note.set_text("This repeater has no GPS." if no_gps else "")
-                if no_gps:
+                if no_gps and not result.values:
                     group.apply_btn.set_sensitive(False)
                     group.loaded = False
             if group is self._gps:
@@ -1007,16 +1029,26 @@ class SettingsTab(_RemoteTab):
                     note = r.reply
                 elif not r.ok:
                     field.set_result(r.reply, error=True)
+                    if not r.answered:
+                        field.unconfirmed = True
+                        if r.key == "gps.period":  # it may have turned GPS on
+                            by_key["gps"].unconfirmed = True
                 else:
                     field.set_result("Saved" if r.reply.upper() == "OK" else r.reply)
                     if field.setting.kind == "secret":
                         field.widget.set_text("")
                     else:
-                        field.loaded = sent[r.key]
-                    if r.key == "gps.period" and "gps" not in sent:
-                        by_key["gps"].show("on")  # firmware turns it on
+                        field.saved(sent[r.key])
+                    if r.key == "gps.period":  # firmware turns GPS on with it
+                        gps = by_key["gps"]
+                        if "gps" in sent:
+                            gps.saved("on")
+                        else:
+                            gps.follow("on")
             if len(results) < len(changes):
                 note = "The repeater stopped answering; the rest was not sent."
+            elif results and not results[-1].answered:
+                note = "No reply to the last change; it may or may not be saved."
             group.note.set_text(note)
             self._note.set_text("")
 
@@ -1042,29 +1074,38 @@ class SettingsTab(_RemoteTab):
         fields["lon"].widget.set_text(f"{position[1]:.6f}")
         identity.note.set_text("Position filled in; Apply sends it.")
 
-    def _save_gps_position(self) -> None:
-        def done(result: tuple[str, tuple[str, str] | None]) -> None:
-            note, position = result
-            self._gps.note.set_text(note)
+    def _save_gps_position(self, accept_old: bool = False, bound: tuple | None = None) -> None:
+        def done(result: rs.SavedPosition) -> None:
+            self._gps.note.set_text(result.note)
             self._note.set_text("")
-            if position and self._groups[0].loaded:
+            if result.position and self._groups[0].loaded:
                 for f in self._groups[0].fields:
                     if f.setting.key in ("lat", "lon"):
-                        f.show(position[f.setting.key == "lon"])
+                        f.follow(result.position[f.setting.key == "lon"])
+            if result.fix_age:
+                now = self._binding()
+                self._confirm(
+                    "Save an older GPS position?",
+                    f"GPS last had a position {result.fix_age} ago. If the repeater has moved "
+                    "since, it is wrong.",
+                    "Save",
+                    lambda: self._save_gps_position(accept_old=True, bound=now),
+                )
 
         self._start(
             "Saving the GPS position...",
             lambda peer: rs.save_gps_position(
-                lambda c: self._service.send_repeater_command(peer, c)
+                lambda c: self._service.send_repeater_command(peer, c), accept_old
             ),
             done,
+            bound,
         )
 
     def _sync_clock_from_gps(self) -> None:
         def done(result: dict) -> None:
             text = result.get("response_text") if result.get("success") else None
             self._gps.note.set_text(
-                "The clock follows GPS at its next fix; see Overview."
+                "Requested. The clock is set once GPS has a position; check it on Overview."
                 if rs.set_succeeded(text)
                 else text or "No reply"
             )

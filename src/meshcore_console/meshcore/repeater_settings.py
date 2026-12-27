@@ -11,6 +11,7 @@ per-version table.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Callable
@@ -114,6 +115,17 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         requires="gps",
     ),
     RepeaterSetting(
+        "advert.loc",
+        "Location in adverts",
+        GPS,
+        "choice",
+        help="Whether adverts carry the latitude and longitude saved under Identity & "
+        "location. Anyone who hears an advert can read it. Default: saved position.",
+        choices=("none", "prefs"),
+        labels=("None", "Saved position"),
+        instead_of="gps.advert",  # v1.19 has it on boards without GPS too
+    ),
+    RepeaterSetting(
         "gps.period",
         "Update position",
         GPS,
@@ -143,8 +155,8 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "Flood advert every",
         ADVERTS,
         "int",
-        help="How often the repeater announces itself across the whole mesh. Every repeater "
-        "passes it on, so keep it rare. 3-168 hours, 0 = off. Default: 47.",
+        help="How often the repeater announces itself across the whole mesh. Repeaters "
+        "pass it on up to their hop limits, so keep it rare. 3-168 hours, 0 = off. Default: 47.",
         unit="h",
         minimum=3,
         maximum=168,
@@ -195,8 +207,9 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         REPEATING,
         "choice",
         help="Drops flood packets that already passed through this repeater, which stops "
-        "packet storms from a faulty node. Minimal allows a few repeats before dropping, "
-        "strict allows none. Default: off.",
+        "packet storms from a faulty node. With 1-byte hashes, minimal drops a packet at "
+        "the 4th sighting and strict at the first; longer hashes drop sooner. Default: "
+        "minimal since firmware 1.18, off before.",
         choices=("off", "minimal", "moderate", "strict"),
     ),
     RepeaterSetting(
@@ -208,7 +221,7 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "fewer mix-ups but fewer hops, and firmware before 1.14 drops 2 and 3 bytes. It does "
         "not change which packets are passed on. Default: 1 byte.",
         choices=("0", "1", "2"),
-        labels=("1 byte (up to 64 hops)", "2 bytes (up to 32 hops)", "3 bytes (up to 21 hops)"),
+        labels=("1 byte (up to 63 hops)", "2 bytes (up to 32 hops)", "3 bytes (up to 21 hops)"),
     ),
     RepeaterSetting(
         "multi.acks",
@@ -226,9 +239,11 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         TIMING,
         "float",
         help="The largest share of time the repeater may transmit. 100 = no limit. Some "
-        "regions set a legal limit, such as 10 % on many EU channels. Default: 50.",
+        "regions set a legal limit, such as 10 % on many EU channels. Less than 10 can stop "
+        "a repeater on a slow radio setting from answering, and is left to the Console tab. "
+        "Default: 50.",
         unit="%",
-        minimum=1,
+        minimum=10,
         maximum=100,
     ),
     RepeaterSetting(
@@ -239,6 +254,7 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         help="The older form of the duty cycle limit: after sending, stay silent this many "
         "times as long. 1 = about 50 %, 9 = about 10 %. Default: 1.",
         minimum=0,
+        maximum=9,
         instead_of="dutycycle",
     ),
     RepeaterSetting(
@@ -319,7 +335,7 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         ACCESS,
         "secret",
         help="For guests, who can see the repeater's status but change nothing. Until one is "
-        "set, guests need no password. Up to 15 characters; leave empty to keep the current "
+        "set, guests need no password. Up to 15 characters, fewer with accents or emoji; leave empty to keep the current "
         "one.",
         max_len=15,
     ),
@@ -329,7 +345,7 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         ACCESS,
         "secret",
         help="Lets someone see more than a guest, but change nothing. Must differ from the "
-        "other passwords. Leave empty to keep the current one; to turn it off, send "
+        "other passwords, up to 15 characters. Leave empty to keep the current one; to turn it off, send "
         "'set ro.password' from the Console tab. Firmware 1.19 or newer.",
         max_len=15,
         min_version=(1, 19),
@@ -362,10 +378,12 @@ def parse_value(setting: RepeaterSetting, reply: str | None) -> str | object | N
         return None
     if setting.key in ("gps", "powersaving"):
         # "on, active, fix, 9 sats" (to v1.18), "> on, active, no fix, continuous" (v1.19)
-        state = reply.removeprefix("> ").split(",")[0].strip()
+        state, _, more = reply.removeprefix("> ").partition(",")
         if state in ("on", "off"):
-            return state
-        return UNSUPPORTED if "not found" in reply else parse_get_reply(reply)
+            # to v1.18, "on, deactivated": powered, but the setting is off
+            return "off" if more.strip().startswith("deactivated") else state
+        missing = "not found" in reply or reply == "Can't find GPS"
+        return UNSUPPORTED if missing else parse_get_reply(reply)
     if setting.key == "gps.period":
         # firmware before v1.19 takes this for "gps" and answers with the status
         match = re.match(r"> (\d+)", reply)
@@ -389,6 +407,8 @@ def display_value(setting: RepeaterSetting, value: str) -> str:
 
 def validate(setting: RepeaterSetting, text: str) -> str:
     """The value to send for ``text``, or ValueError with a message for the form."""
+    if setting.kind == "secret" and text != text.strip():
+        raise ValueError("No leading or trailing spaces")
     text = text.strip() if setting.kind != "text" else text
     if setting.kind == "text":
         value = text.replace("\n", "|") if setting.key == "owner.info" else text.strip()
@@ -403,7 +423,7 @@ def validate(setting: RepeaterSetting, text: str) -> str:
         return value
     if setting.kind == "secret":
         if setting.max_len and len(text.encode()) > setting.max_len:
-            raise ValueError(f"At most {setting.max_len} characters")
+            raise ValueError(f"At most {setting.max_len} characters (fewer with accents or emoji)")
         return text
     if setting.kind == "onoff":
         if text not in ("on", "off"):
@@ -507,27 +527,49 @@ def _version(reply: str) -> tuple[int, int]:
     return (int(match[1]), int(match[2])) if match else (0, 0)
 
 
-def save_gps_position(run: RunCommand) -> tuple[str, tuple[str, str] | None]:
-    """Make the repeater's GPS position its saved one: what to tell the user,
-    and the position read back, if any.  Firmware saves whatever it has, also
-    without a fix, so ask for that first."""
+@dataclass
+class SavedPosition:
+    note: str  # what to tell the user
+    position: tuple[str, str] | None = None  # read back from the repeater
+    fix_age: str = ""  # not saved, because the position is this old
+
+
+def save_gps_position(run: RunCommand, accept_old: bool = False) -> SavedPosition:
+    """Make the repeater's GPS position its saved one.  Firmware saves whatever
+    it has, also without a fix or hours after one, so look at that first."""
     reply = run("gps")
     status = reply.get("response_text") if reply.get("success") else None
     if status is None:
-        return "No reply; nothing was saved.", None
+        return SavedPosition("No reply; nothing was saved.")
     if parse_value(BY_KEY["gps"], status) != "on":
-        return "GPS is off; nothing was saved.", None
+        return SavedPosition("GPS is off; nothing was saved.")
     if "no fix" in status or "sats" not in status:
-        return "GPS has no position yet; nothing was saved.", None
+        return SavedPosition("GPS has no position yet; nothing was saved.")
+    age = re.search(r"sats (\d+[mh]) ago", status)  # v1.19; before, only a current fix counts
+    if age and not accept_old:
+        return SavedPosition("Nothing was saved.", fix_age=age[1])
     reply = run("gps setloc")
     if not reply.get("success"):
-        return "No reply; Load Identity & location to see if it was saved.", None
+        return SavedPosition("No reply; Load Identity & location to see if it was saved.")
     if not set_succeeded(reply.get("response_text")):
-        return reply.get("response_text") or "Not saved.", None
+        return SavedPosition(reply.get("response_text") or "Not saved.")
     saved = read_settings(run, ["lat", "lon"]).values
     if len(saved) < 2:
-        return "Saved, but the repeater did not confirm the position.", None
-    return f"Saved position: {saved['lat']}, {saved['lon']}", (saved["lat"], saved["lon"])
+        return SavedPosition("Saved, but the repeater did not confirm the position.")
+    position = (saved["lat"], saved["lon"])
+    return SavedPosition(f"Saved position: {', '.join(position)}", position)
+
+
+def redact(command: str, reply: str | None) -> tuple[str, str | None]:
+    """A command and its reply without any password, for the event history."""
+    secret = re.match(r"\s*(password|set (?:guest|ro)\.password)\s", command)
+    if secret:
+        command = f"{secret[1]} ***"
+    if reply is not None and (
+        reply.startswith("password now") or re.match(r"\s*get (guest|ro)\.password", command)
+    ):
+        reply = "***"
+    return command, reply
 
 
 @dataclass
@@ -535,6 +577,7 @@ class ApplyResult:
     key: str
     ok: bool
     reply: str  # the repeater's reply, or why there is none
+    answered: bool = True  # False: it may or may not have been carried out
 
 
 def apply_settings(run: RunCommand, changes: list[tuple[str, str]]) -> list[ApplyResult]:
@@ -542,10 +585,13 @@ def apply_settings(run: RunCommand, changes: list[tuple[str, str]]) -> list[Appl
     a reply: no further change goes out while the repeater doesn't answer."""
     results: list[ApplyResult] = []
     for command, key in changes:
-        reply = run(command)
+        try:
+            reply = run(command)
+        except (TimeoutError, RuntimeError):  # keep what the earlier ones answered
+            reply = {}
         text = reply.get("response_text") if reply.get("success") else None
         if text is None:
-            results.append(ApplyResult(key, False, "No reply; stopped here"))
+            results.append(ApplyResult(key, False, "No reply; Apply sends it again", False))
             break
         setting = BY_KEY.get(key)
         if setting is not None and setting.echoes_value:  # "on - Immediate effect"
@@ -572,6 +618,8 @@ def _number(setting: RepeaterSetting, text: str) -> float:
         raise ValueError(
             "Must be a whole number" if setting.kind == "int" else "Must be a number"
         ) from exc
+    if not math.isfinite(number):  # NaN passes every range check
+        raise ValueError("Must be a number")
     if setting.zero_is_off and number == 0:
         return number
     low, high = setting.minimum, setting.maximum

@@ -321,3 +321,36 @@ def test_only_read_only_cli_commands_retry_after_timeout(tmp_path, monkeypatch):
     assert result["response_text"] == "> on" and result["stray_replies"] == ["old"]
     client.send_repeater_command("Bergblick", "set repeat off")
     assert calls == ["get repeat", "get repeat", "set repeat off"]
+
+
+def test_gps_and_power_reads_retry_but_their_writes_do_not(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    calls: list[str] = []
+
+    async def send(peer_name, command):
+        calls.append(command)
+        return {"success": False, "reason": "Command response timeout"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    reads = ["gps", "gps advert", "gps period", "powersaving"]
+    writes = ["gps on", "gps advert none", "gps period 0", "powersaving on", "gps setloc"]
+    for command in reads + writes:
+        client.send_repeater_command("Bergblick", command)
+    assert calls == [c for c in reads for _ in range(2)] + writes
+
+
+def test_a_password_change_leaves_no_password_in_the_events(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    sent: list[str] = []
+
+    async def send(peer_name, command):
+        sent.append(command)
+        reply = "password now: hunter2"
+        return {"success": True, "response_text": reply, "stray_replies": [reply]}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    for command in ("password hunter2", "set ro.password hunter2"):
+        result = client.send_repeater_command("Bergblick", command)
+        assert result["response_text"] == "password now: hunter2"  # Settings checks it
+    assert sent == ["password hunter2", "set ro.password hunter2"]
+    assert "hunter2" not in repr(client._event_buffer)
