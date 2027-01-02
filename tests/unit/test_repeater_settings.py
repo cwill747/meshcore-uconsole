@@ -84,6 +84,15 @@ def test_a_password_with_control_characters_is_refused(key: str) -> None:
             rs.changed_value(rs.BY_KEY[key], None, bad)
 
 
+@pytest.mark.parametrize("key", ["name", "owner.info"])
+def test_a_text_with_control_characters_is_refused(key: str) -> None:
+    """v1.19 drops such a command without a reply."""
+    for bad in ("a\x1bb", "a\x01", "a\tb"):
+        with pytest.raises(ValueError, match="control"):
+            rs.validate(rs.BY_KEY[key], bad)
+    assert rs.validate(rs.BY_KEY["owner.info"], "a\nb") == "a|b"
+
+
 def test_an_odd_advert_interval_is_refused() -> None:
     """Firmware stores half the minutes: 61 would be 60."""
     interval = rs.BY_KEY["advert.interval"]
@@ -349,6 +358,14 @@ def test_a_lost_connection_counts_as_no_reply() -> None:
         ("set guest.password a b", "OK", ("set guest.password ***", "OK")),
         ("get ro.password", "> hunter2", ("get ro.password", "***")),
         ("password hunter2", "password now: hunter2", ("password ***", "***")),
+        ("get bridge.secret", "> hunter2", ("get bridge.secret", "***")),
+        (
+            "set bridge.secret hunter2",
+            "unknown config: bridge.secret hunter2",
+            ("set bridge.secret ***", "unknown config: bridge.secret ***"),
+        ),
+        ("set prv.key 00ff", "OK", ("set prv.key ***", "OK")),
+        ("", "unknown config: bridge.secret hunter2", ("", "unknown config: bridge.secret ***")),
         ("get lat", "> 51.3", ("get lat", "> 51.3")),
         ("set ro.password hunter2", None, ("set ro.password ***", None)),
         # firmware repeats a setting it doesn't know, with its value

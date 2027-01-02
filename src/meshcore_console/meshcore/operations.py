@@ -27,16 +27,18 @@ TXT_TYPE_CLI_DATA = 1
 _TAG_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 _TAG_COUNT = len(_TAG_DIGITS) ** 2
 _cli_tags = itertools.count(random.randrange(_TAG_COUNT))
-_TAG_RE = re.compile(r"[0-9a-zP][0-9a-z]\|")
+_TAG_RE = re.compile(r"[0-9a-zGRB][0-9a-z]\|")
 # The reply to a command that reads a password doesn't say what it is.  Its tag
-# does ("P" and a digit): it can't pass for the reply to any other command, nor
-# be shown when it comes late, even after a restart.
-_PASSWORD_READ = re.compile(r"\s*get (guest|ro)\.password")
+# does, with a first letter of its own: it can't pass for the reply to any other
+# command, nor be shown when it comes late, even after a restart.
+_SECRET_READ = re.compile(r"\s*get (guest\.password|ro\.password|bridge\.secret)")
+_SECRET_TAGS = {"guest.password": "G", "ro.password": "R", "bridge.secret": "B"}
 
 
 def next_cli_tag(command: str = "") -> str:
     n = next(_cli_tags) % _TAG_COUNT
-    first = "P" if _PASSWORD_READ.match(command) else _TAG_DIGITS[n // len(_TAG_DIGITS)]
+    secret = _SECRET_READ.match(command)
+    first = _SECRET_TAGS[secret[1]] if secret else _TAG_DIGITS[n // len(_TAG_DIGITS)]
     return first + _TAG_DIGITS[n % len(_TAG_DIGITS)]
 
 
@@ -44,7 +46,7 @@ def strip_cli_tag(text: str) -> str:
     """A late CLI reply without the tag the repeater reflected, or any password read."""
     if not _TAG_RE.match(text):
         return text
-    return "***" if text[0] == "P" else text[3:]
+    return "***" if text[0] in _SECRET_TAGS.values() else text[3:]
 
 
 def _resolve_contact(node: MeshNodeProtocol, peer_name: str) -> object:

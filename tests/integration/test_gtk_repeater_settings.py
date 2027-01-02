@@ -385,7 +385,7 @@ def test_a_setting_the_radio_refuses_is_sent_once(form, monkeypatch) -> None:
     later = answer(service, monkeypatch, {"get radio.rxgain": "> on"})  # it stored that
     tab.load_group(radio)
     assert gain.result.get_text() == "Error: unsupported"
-    assert not gain.widget.get_sensitive() and not gain.widget.get_active()
+    assert not gain.widget.get_sensitive() and gain.widget.get_active()
     tx.widget.set_text("10")
     tab.apply_group(radio)
     assert later == ["set tx 10"] and sent == ["set tx 10"]
@@ -469,3 +469,17 @@ def test_a_password_field_hidden_once_is_shown_when_supported(form, monkeypatch)
     answer(service, monkeypatch, {"ver": "v1.19.0"})
     tab.load_group(access)
     assert ro.widget.get_visible()
+
+
+def test_a_failed_load_shows_nothing_of_the_last_repeater(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    tab.load_group(identity)
+    lat = field(identity, "lat")
+    lat.widget.set_text("12.345")
+    service.login_to_repeater("Hill", "pw")
+    tab.set_repeater("Hill", service.get_repeater_login_state("Hill"))
+    drop(service, monkeypatch, "get lat", executed=False)
+    tab.load_group(identity)
+    assert field(identity, "name").widget.get_visible()  # read before the failure
+    assert not lat.widget.get_visible() and lat.text() == ""

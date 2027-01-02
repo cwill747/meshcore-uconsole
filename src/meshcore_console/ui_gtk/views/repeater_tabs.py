@@ -756,7 +756,9 @@ class _Field:
         """Forget the repeater's value, and a typed password with it."""
         self.loaded, self.unconfirmed = None, False
         self.widget.set_sensitive(True)
-        if self.setting.kind == "secret":
+        if isinstance(self.widget, Gtk.TextView):
+            self.widget.get_buffer().set_text("")
+        elif not isinstance(self.widget, (Gtk.Switch, Gtk.DropDown)):
             self.widget.set_text("")
 
     def refuse(self) -> None:
@@ -962,12 +964,17 @@ class SettingsTab(_RemoteTab):
         def done(result: rs.ReadResult) -> None:
             group.grid.set_visible(True)
             for f in group.fields:
+                key = f.setting.key
                 if not f.widget.get_sensitive():  # refused, see _Field.refuse()
+                    if key in result.values:  # firmware may have stored it all the same
+                        f.show(result.values[key])
                     continue
                 f.set_result("")
-                key = f.setting.key
+                known = key in result.values or f.loaded is not None
                 for w in f.parts:
-                    w.set_visible(key not in result.unsupported)
+                    w.set_visible(
+                        key not in result.unsupported and (known or f.setting.kind == "secret")
+                    )
                 if key in result.values:
                     if f.text() == before[key]:
                         f.show(result.values[key])

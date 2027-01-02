@@ -305,7 +305,8 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         "TX power",
         RADIO,
         "int",
-        help="Transmit power of the radio chip. Boards with an amplifier send more than this. "
+        help="Transmit power of the radio chip. Boards with an amplifier send more than this, and "
+        "too much can destroy it: at most 19 on a Station G2. Check your board's limit. "
         "Follow your local radio rules.",
         unit="dBm",
         minimum=-9,
@@ -317,7 +318,7 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         RADIO,
         "onoff",
         help="Makes the receiver more sensitive, so it hears weaker nodes, for slightly more "
-        "battery use. Default: on, but it can be off after an update from old firmware.",
+        "battery use. The default depends on the board; leave it off on a Station G2.",
     ),
     RepeaterSetting(
         "powersaving",
@@ -421,6 +422,7 @@ def validate(setting: RepeaterSetting, text: str) -> str:
     text = text.strip() if setting.kind != "text" else text
     if setting.kind == "text":
         value = text.replace("\n", "|") if setting.key == "owner.info" else text.strip()
+        _check_printable(value)
         if setting.key == "name":
             if not value:
                 raise ValueError("Name can't be empty")
@@ -551,17 +553,23 @@ def parse_gps_fix(text: str | None) -> tuple[str, str, str]:
 
 def redact(command: str, reply: str | None) -> tuple[str, str | None]:
     """A command and its reply without any password, for the event history."""
-    secret = re.match(r"\s*(password|set\s+\S*password)\s(.*)", command, re.S)
+    secret = re.match(r"\s*(password|set\s+\S*(?:password|secret|prv\.key))\s(.*)", command, re.S)
     if secret:
         command = f"{secret[1]} ***"
         if reply is not None and secret[2].strip():
             reply = reply.replace(secret[2].strip(), "***")
     if reply is not None and (
-        reply.startswith("password now") or re.match(r"\s*get (guest|ro)\.password", command)
+        reply.startswith("password now")
+        or re.match(r"\s*get \S*(password|secret|prv\.key)", command)
     ):
         reply = "***"
     if reply is not None:  # firmware repeats a setting it doesn't know, with its value
-        reply = re.sub(r"^(unknown config:\s+\S*password)\s.*", r"\1 ***", reply, flags=re.S)
+        reply = re.sub(
+            r"^(unknown config:\s+\S*(?:password|secret|prv\.key))\s.*",
+            r"\1 ***",
+            reply,
+            flags=re.S,
+        )
     return command, reply
 
 
@@ -598,8 +606,13 @@ def apply_settings(run: RunCommand, changes: list[tuple[str, str]]) -> list[Appl
 def _check_password(text: str) -> None:
     if text != text.strip():
         raise ValueError("No leading or trailing spaces")
+    _check_printable(text)
+
+
+def _check_printable(text: str) -> None:
+    """Firmware v1.19 drops a command with control characters without a reply;
+    earlier versions save such a password, but take its login for another request."""
     if any(ord(c) < 32 or ord(c) == 127 for c in text):
-        # to v1.18 firmware saves it, but takes the login for another request
         raise ValueError("No control characters")
 
 

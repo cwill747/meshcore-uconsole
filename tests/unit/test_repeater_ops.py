@@ -383,7 +383,7 @@ def test_dm_reports_no_ack() -> None:
     assert result == {"success": False, "attempts": 3, "crc": node.dispatcher.crcs[-1]}
 
 
-@pytest.mark.parametrize("command", ["get guest.password", " get ro.password"])
+@pytest.mark.parametrize("command", ["get guest.password", " get ro.password", "get bridge.secret"])
 def test_a_password_that_arrives_late_is_hidden(command) -> None:
     """Its tag says what it is: also after a restart, and no other command has it."""
     secret = next_cli_tag(command)
@@ -407,6 +407,11 @@ def test_a_password_that_arrives_late_is_hidden(command) -> None:
     # the one who asked in time gets it
     result = send(cli_node(f"{secret}|> hunter2")[0], command, tag=secret)
     assert result["response_text"] == "> hunter2"
+
+
+def test_one_password_cannot_pass_for_another() -> None:
+    first = {next_cli_tag(f"get {key}")[0] for key in ("guest.password", "ro.password", "af")}
+    assert len(first) == 3
 
 
 def test_a_password_read_gets_its_tag_by_default(monkeypatch) -> None:
