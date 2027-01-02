@@ -544,7 +544,7 @@ def parse_gps_fix(text: str | None) -> tuple[str, str, str]:
 
 def redact(command: str, reply: str | None) -> tuple[str, str | None]:
     """A command and its reply without any password, for the event history."""
-    secret = re.match(r"\s*(password|set \S*password)\s", command)
+    secret = re.match(r"\s*(password|set\s+\S*password)\s", command)
     if secret:
         command = f"{secret[1]} ***"
     if reply is not None and (
@@ -552,7 +552,7 @@ def redact(command: str, reply: str | None) -> tuple[str, str | None]:
     ):
         reply = "***"
     if reply is not None:  # firmware repeats a setting it doesn't know, with its value
-        reply = re.sub(r"^(unknown config: \S*password)\s.*", r"\1 ***", reply, flags=re.S)
+        reply = re.sub(r"^(unknown config:\s+\S*password)\s.*", r"\1 ***", reply, flags=re.S)
     return command, reply
 
 

@@ -340,6 +340,11 @@ def test_a_lost_connection_counts_as_no_reply() -> None:
             "unknown config: password hunter2",
             ("set password ***", "unknown config: password ***"),
         ),
+        (
+            "set  ro.password  hunter2",
+            "unknown config:  ro.password  hunter2",
+            ("set  ro.password ***", "unknown config:  ro.password ***"),
+        ),
         ("set foo 1", "unknown config: foo 1", ("set foo 1", "unknown config: foo 1")),
     ],
 )

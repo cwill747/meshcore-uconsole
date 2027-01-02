@@ -333,3 +333,36 @@ def test_what_is_edited_during_a_reload_is_kept(form, monkeypatch) -> None:
     tab.load_group(repeating)
     assert (hops.text(), hops.loaded, hops.change()) == ("7", "20", "7")
     assert (loop.text(), loop.change()) == ("strict", None)
+
+
+def test_a_password_typed_while_another_is_sent_is_kept(form, monkeypatch) -> None:
+    service, tab, groups = form
+    access = groups[rs.ACCESS]
+    tab.load_group(access)
+    guest = field(access, "guest.password").widget
+    real = service.send_repeater_command
+
+    def slow(peer: str, command: str) -> dict:
+        for entry in (guest, tab._pw1, tab._pw2):
+            entry.set_text("second")
+        return real(peer, command)
+
+    guest.set_text("first")
+    monkeypatch.setattr(service, "send_repeater_command", slow)
+    tab.apply_group(access)
+    assert service._mock_repeater_settings["guest.password"] == "first"
+    assert guest.get_text() == "second"
+    guest.set_text("")
+    monkeypatch.setattr(tab, "_confirm", lambda _heading, _body, _verb, then: then())
+    monkeypatch.setattr(
+        service,
+        "send_repeater_command",
+        lambda peer, command: (
+            slow(peer, command)
+            and {"success": True, "response_text": "password now: " + command.split(" ", 1)[1]}
+        ),
+    )
+    tab._pw1.set_text("first")
+    tab._pw2.set_text("first")
+    tab._change_admin_password()
+    assert (tab._pw1.get_text(), tab._pw2.get_text()) == ("second", "second")

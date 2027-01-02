@@ -1048,7 +1048,8 @@ class SettingsTab(_RemoteTab):
                 else:
                     field.set_result("Saved" if r.reply.upper() == "OK" else r.reply)
                     if field.setting.kind == "secret":
-                        field.widget.set_text("")
+                        if field.text() == sent[r.key]:  # not one typed meanwhile
+                            field.widget.set_text("")
                     else:
                         field.saved(sent[r.key])
                     if r.key == "gps.period":  # firmware turns GPS on with it
@@ -1173,8 +1174,9 @@ class SettingsTab(_RemoteTab):
             text = result.get("response_text") if result.get("success") else None
             # firmware echoes the new password ("password now: ..."); don't show it
             if text and text.startswith("password now"):
-                self._pw1.set_text("")
-                self._pw2.set_text("")
+                for entry in (self._pw1, self._pw2):
+                    if command == f"password {entry.get_text()}":  # not one typed meanwhile
+                        entry.set_text("")
                 note = "Changed."
                 if peer and self._service.get_saved_repeater_password(peer):
                     self._service.delete_saved_repeater_password(peer)
