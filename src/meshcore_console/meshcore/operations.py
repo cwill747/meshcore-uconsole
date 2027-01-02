@@ -35,9 +35,18 @@ def next_cli_tag() -> str:
     return _TAG_DIGITS[n // len(_TAG_DIGITS)] + _TAG_DIGITS[n % len(_TAG_DIGITS)]
 
 
+# Whether the command with a tag reads a password: its reply doesn't say so.
+_PASSWORD_READ = re.compile(r"get (guest|ro)\.password")
+_reads_password: dict[str, bool] = {}
+
+
 def strip_cli_tag(text: str) -> str:
-    """A CLI reply without the tag the repeater reflected."""
-    return text[3:] if _TAG_RE.match(text) else text
+    """A late CLI reply without the tag the repeater reflected, or any password read."""
+    if not _TAG_RE.match(text):
+        return text
+    tag, reply = text[:2], text[3:]
+    # A value asked for before a restart ("> ...") may be a password too.
+    return "***" if _reads_password.get(tag, reply.startswith(">")) else reply
 
 
 def _resolve_contact(node: MeshNodeProtocol, peer_name: str) -> object:
@@ -437,6 +446,7 @@ async def send_repeater_command(
         tag = next_cli_tag()
     if len(body) < 2:
         tag = ""
+    _reads_password[tag] = _PASSWORD_READ.match(body) is not None
     prefix = f"{tag}|" if tag else ""
 
     text_handler = node.dispatcher.text_message_handler
