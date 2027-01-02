@@ -752,8 +752,15 @@ class _Field:
     def reset(self) -> None:
         """Forget the repeater's value, and a typed password with it."""
         self.loaded, self.unconfirmed = None, False
+        self.widget.set_sensitive(True)
         if self.setting.kind == "secret":
             self.widget.set_text("")
+
+    def refuse(self) -> None:
+        """This repeater can't do it: back to its value, and don't send it again."""
+        if self.loaded is not None:
+            self.show(self.loaded)
+        self.widget.set_sensitive(False)
 
     def show(self, value: str) -> None:
         self.saved(value)
@@ -952,6 +959,8 @@ class SettingsTab(_RemoteTab):
         def done(result: rs.ReadResult) -> None:
             group.grid.set_visible(True)
             for f in group.fields:
+                if not f.widget.get_sensitive():  # refused, see _Field.refuse()
+                    continue
                 f.set_result("")
                 key = f.setting.key
                 if key in result.unsupported:
@@ -990,7 +999,7 @@ class SettingsTab(_RemoteTab):
         changes: list[tuple[str, str]] = []
         bad = False
         for f in group.fields:
-            if not f.widget.get_visible():
+            if not f.widget.get_visible() or not f.widget.get_sensitive():
                 continue
             try:
                 value = f.change()
@@ -1041,6 +1050,8 @@ class SettingsTab(_RemoteTab):
                     note = r.reply
                 elif not r.ok:
                     field.set_result(r.reply, error=True)
+                    if r.reply == "Error: unsupported":
+                        field.refuse()
                     if not r.answered:
                         field.unconfirmed = True
                         if r.key == "gps.period":  # it may have turned GPS on

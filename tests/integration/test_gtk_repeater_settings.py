@@ -366,3 +366,29 @@ def test_a_password_typed_while_another_is_sent_is_kept(form, monkeypatch) -> No
     tab._pw2.set_text("first")
     tab._change_admin_password()
     assert (tab._pw1.get_text(), tab._pw2.get_text()) == ("second", "second")
+
+
+def test_a_setting_the_radio_refuses_is_sent_once(form, monkeypatch) -> None:
+    """From v1.17 "get radio.rxgain" answers on/off on radios without it, too."""
+    service, tab, groups = form
+    radio = groups[rs.RADIO]
+    tab._confirm = lambda _heading, _body, _verb, then: then()
+    sent = answer(service, monkeypatch, {"get radio.rxgain": "> off"})
+    tab.load_group(radio)
+    gain, tx = field(radio, "radio.rxgain"), field(radio, "tx")
+    sent = answer(service, monkeypatch, {"set radio.rxgain on": "Error: unsupported"})
+    gain.widget.set_active(True)
+    tab.apply_group(radio)
+    assert gain.result.get_text() == "Error: unsupported"
+    assert not gain.widget.get_sensitive() and not gain.widget.get_active()
+
+    later = answer(service, monkeypatch, {"get radio.rxgain": "> on"})  # it stored that
+    tab.load_group(radio)
+    assert gain.result.get_text() == "Error: unsupported"
+    assert not gain.widget.get_sensitive() and not gain.widget.get_active()
+    tx.widget.set_text("10")
+    tab.apply_group(radio)
+    assert later == ["set tx 10"] and sent == ["set tx 10"]
+
+    tab.set_repeater(None, None)
+    assert gain.widget.get_sensitive()  # the next repeater may have it
