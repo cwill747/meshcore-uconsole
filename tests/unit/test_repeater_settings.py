@@ -141,7 +141,7 @@ def test_only_changed_values_are_sent() -> None:
     assert rs.changed_value(lat, "51.3397", "51.34") == "51.34"
     assert rs.changed_value(radio, "869.618,62.500,8,8", "869.618,62.5,8,8") is None
     assert rs.changed_value(lat, None, "51.0") is None  # never read: never sent
-    assert rs.changed_value(rs.BY_KEY["loop.detect"], "aggressive", "") is None
+    assert rs.changed_value(rs.BY_KEY["gps.period"], "600", "600") is None  # not listed
     with pytest.raises(ValueError):
         rs.changed_value(lat, "51.3", "north")
 

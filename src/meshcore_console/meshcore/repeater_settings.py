@@ -382,8 +382,8 @@ def parse_value(setting: RepeaterSetting, reply: str | None) -> str | object | N
         if state in ("on", "off"):
             # to v1.18, "on, deactivated": powered, but the setting is off
             return "off" if more.strip().startswith("deactivated") else state
-        missing = "not found" in reply or reply == "Can't find GPS"
-        return UNSUPPORTED if missing else parse_get_reply(reply)
+        if "not found" in reply or reply == "Can't find GPS":
+            return UNSUPPORTED
     if setting.key == "gps.period":
         # firmware before v1.19 takes this for "gps" and answers with the status
         match = re.match(r"> (\d+)", reply)
@@ -391,6 +391,9 @@ def parse_value(setting: RepeaterSetting, reply: str | None) -> str | object | N
     value = parse_get_reply(reply)
     if setting.key == "dutycycle" and isinstance(value, str):
         return value.rstrip("%")
+    if setting.kind == "onoff" and value is not None and value not in ("on", "off"):
+        # v1.16 on SX1276 takes "get radio.rxgain" for "get radio"
+        return UNSUPPORTED
     return value
 
 
@@ -447,8 +450,6 @@ def changed_value(setting: RepeaterSetting, loaded: str | None, text: str) -> st
         return validate(setting, text) if text else None
     if loaded is None or text == display_value(setting, loaded):
         return None  # firmware may report a value it would refuse, e.g. 255 hops
-    if setting.kind == "choice" and not text:
-        return None  # the repeater has a value this app doesn't list; left alone
     value = validate(setting, text)
     if setting.kind in ("float", "radio"):
         try:  # compare as the app would send it, not as firmware printed it

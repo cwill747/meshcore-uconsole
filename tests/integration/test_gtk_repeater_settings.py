@@ -234,3 +234,67 @@ def test_the_gps_label_goes_when_the_position_is_replaced(form, key) -> None:
     assert "from GPS" in label.get_text()
     field(identity, key).widget.set_text("48.1")
     assert label.get_text() == ""
+
+
+def answer(service, monkeypatch, replies: dict[str, str]) -> list[str]:
+    """Give these replies to these commands; returns all commands but the reads."""
+    real, sent = service.send_repeater_command, []
+
+    def send(peer: str, command: str) -> dict:
+        if command in replies:
+            return {"success": True, "response_text": replies[command]}
+        if command != "ver" and not command.startswith("get "):
+            sent.append(command)
+        return real(peer, command)
+
+    monkeypatch.setattr(service, "send_repeater_command", send)
+    return sent
+
+
+def test_receive_gain_of_a_radio_without_it_is_not_sent(form, monkeypatch) -> None:
+    """Firmware v1.16 on SX1276 takes "get radio.rxgain" for "get radio"."""
+    service, tab, groups = form
+    radio = groups[rs.RADIO]
+    sent = answer(service, monkeypatch, {"get radio.rxgain": "> 869.618,62.5,8,8"})
+    tab.load_group(radio)
+    assert not field(radio, "radio.rxgain").widget.get_visible()
+    field(radio, "tx").widget.set_text("17")
+    tab.apply_group(radio)
+    assert sent == ["set tx 17"]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["> 869.618,62.5,8,8", "> ", ">", "", "OK", "> ON", "> 1", "> -1", "> nan", "> on, x", "> a|b"],
+)
+@pytest.mark.parametrize("setting", rs.SETTINGS, ids=lambda s: s.key)
+def test_an_odd_reply_is_never_taken_for_an_edit(form, monkeypatch, setting, reply) -> None:
+    service, tab, groups = form
+    group = groups[setting.group]
+    read = setting.get_command or f"get {setting.key}"
+    answer(service, monkeypatch, {read: reply})
+    tab.load_group(group)
+    for f in group.fields:
+        assert f.change() is None, f.setting.key
+
+
+def test_an_interval_this_app_does_not_list_is_kept(form, monkeypatch) -> None:
+    service, tab, groups = form
+    service.send_repeater_command("Relay", "gps period 600")
+    gps = groups[rs.GPS]
+    tab.load_group(gps)
+    period, advert = field(gps, "gps.period"), field(gps, "gps.advert")
+    assert period.widget.get_selected_item().get_string() == "600"
+    sent = drop(service, monkeypatch, "gps period 3600", executed=False)
+    advert.widget.set_selected(advert.setting.choices.index("share"))
+    tab.apply_group(gps)
+    assert sent == ["gps advert share"]
+    # picking another one, losing the reply and going back sends it again
+    unlisted = period.widget.get_selected()
+    period.widget.set_selected(period.setting.choices.index("3600"))
+    tab.apply_group(gps)
+    period.widget.set_selected(unlisted)
+    tab.apply_group(gps)
+    assert sent[1:3] == ["gps period 3600", "gps period 600"]
+    tab.load_group(gps)
+    assert period.text() == "600" and period.change() is None

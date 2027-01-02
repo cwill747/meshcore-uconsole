@@ -716,6 +716,7 @@ class _Field:
             switch.set_halign(Gtk.Align.START)
             return switch
         if s.kind == "choice":
+            self._choices = s.choices
             dropdown = Gtk.DropDown.new_from_strings(list(s.labels or s.choices))
             dropdown.set_halign(Gtk.Align.START)
             return dropdown
@@ -760,21 +761,23 @@ class _Field:
         if isinstance(w, Gtk.Switch):
             w.set_active(value == "on")
         elif isinstance(w, Gtk.DropDown):
-            w.set_selected(
-                s.choices.index(value) if value in s.choices else Gtk.INVALID_LIST_POSITION
-            )
+            # A value this app doesn't list gets an entry of its own: GTK would
+            # select the first one, and Apply would send that.
+            other = () if value in s.choices else (value,)
+            self._choices = (*s.choices, *other)
+            w.set_model(Gtk.StringList.new([*(s.labels or s.choices), *other]))
+            w.set_selected(self._choices.index(value))
         elif isinstance(w, Gtk.TextView):
             w.get_buffer().set_text(rs.display_value(s, value))
         else:
             w.set_text(value)
 
     def text(self) -> str:
-        w, s = self.widget, self.setting
+        w = self.widget
         if isinstance(w, Gtk.Switch):
             return "on" if w.get_active() else "off"
         if isinstance(w, Gtk.DropDown):
-            i = w.get_selected()
-            return s.choices[i] if i < len(s.choices) else ""
+            return self._choices[w.get_selected()]
         if isinstance(w, Gtk.TextView):
             buf = w.get_buffer()
             return buf.get_text(buf.get_start_iter(), buf.get_end_iter(), False)
@@ -784,6 +787,8 @@ class _Field:
         """The value to send, None if unchanged; ValueError if invalid."""
         value = rs.changed_value(self.setting, self.loaded, self.text())
         if value is None and self.unconfirmed and self.loaded is not None and self.text():
+            if self.setting.kind == "choice":
+                return self.text()  # may be one this app doesn't list
             return rs.validate(self.setting, self.text())
         return value
 
