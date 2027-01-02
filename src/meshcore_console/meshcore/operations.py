@@ -436,7 +436,7 @@ async def send_repeater_command(
     Replies with another tag come back in ``stray_replies``.  ``tag`` is two
     characters, by default the next from ``next_cli_tag()``; a command of
     fewer than 2 characters goes out untagged (firmware strips a prefix only
-    from a longer one) and takes any reply.
+    from a longer one) and takes any reply without a tag.
     """
     from openhop_core.protocol.packet_builder import PacketBuilder
 
@@ -461,7 +461,7 @@ async def send_repeater_command(
         sender_key = getattr(sender_contact, "public_key", None)
         if sender_key is not None and sender_key != expected_key:
             return
-        if not message_text.startswith(prefix):
+        if not message_text.startswith(prefix) or (not tag and _TAG_RE.match(message_text)):
             # A reply to an earlier command.  openhop_core removed this
             # waiter before calling it (one reply completes one command):
             # wait on for this command's own reply.

@@ -967,6 +967,8 @@ class SettingsTab(_RemoteTab):
                     for w in f.parts:
                         w.set_visible(False)
                 elif key in result.values:
+                    for w in f.parts:
+                        w.set_visible(True)
                     if f.text() == before[key]:
                         f.show(result.values[key])
                     else:  # edited while this was loading

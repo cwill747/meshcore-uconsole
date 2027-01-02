@@ -387,6 +387,8 @@ def parse_value(setting: RepeaterSetting, reply: str | None) -> str | object | N
         # firmware before v1.19 takes this for "gps" and answers with the status
         match = re.match(r"> (\d+)", reply)
         return match[1] if match else UNSUPPORTED
+    if setting.kind == "text" and reply == "> unknown":
+        return "unknown"  # a name or owner info can be just that
     value = parse_get_reply(reply)
     if setting.key == "dutycycle" and isinstance(value, str):
         return value.rstrip("%")
@@ -544,9 +546,11 @@ def parse_gps_fix(text: str | None) -> tuple[str, str, str]:
 
 def redact(command: str, reply: str | None) -> tuple[str, str | None]:
     """A command and its reply without any password, for the event history."""
-    secret = re.match(r"\s*(password|set\s+\S*password)\s", command)
+    secret = re.match(r"\s*(password|set\s+\S*password)\s(.*)", command, re.S)
     if secret:
         command = f"{secret[1]} ***"
+        if reply is not None and secret[2].strip():
+            reply = reply.replace(secret[2].strip(), "***")
     if reply is not None and (
         reply.startswith("password now") or re.match(r"\s*get (guest|ro)\.password", command)
     ):

@@ -410,3 +410,19 @@ def test_a_value_asked_for_before_a_restart_is_hidden(monkeypatch) -> None:
     monkeypatch.setattr(operations, "_reads_password", {})
     assert operations.strip_cli_tag("k3|> hunter2") == "***"  # it may be a password
     assert operations.strip_cli_tag("k3|OK") == "OK"
+
+
+def test_a_late_tagged_reply_does_not_complete_an_untagged_command() -> None:
+    run(
+        send_repeater_command(
+            node=cli_node()[0],
+            peer_name="Bergblick",
+            command="get guest.password",
+            timeout=0.05,
+            tag="k3",
+        )
+    )
+    node, _th = cli_node("k3|> hunter2", "Unknown command")
+    result = run(send_repeater_command(node=node, peer_name="Bergblick", command="?", timeout=1))
+    assert result["response_text"] == "Unknown command"
+    assert result["stray_replies"] == ["***"]

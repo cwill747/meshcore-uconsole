@@ -392,3 +392,25 @@ def test_a_setting_the_radio_refuses_is_sent_once(form, monkeypatch) -> None:
 
     tab.set_repeater(None, None)
     assert gain.widget.get_sensitive()  # the next repeater may have it
+
+
+def test_a_name_that_reads_unknown_is_still_a_name(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    answer(service, monkeypatch, {"get name": "> unknown", "get owner.info": "> unknown"})
+    tab.load_group(identity)
+    for key in ("name", "owner.info"):
+        assert field(identity, key).widget.get_visible()
+        assert field(identity, key).text() == "unknown"
+
+
+def test_a_setting_that_reads_again_is_shown_again(form, monkeypatch) -> None:
+    service, tab, groups = form
+    repeating = groups[rs.REPEATING]
+    loop = field(repeating, "loop.detect")
+    answer(service, monkeypatch, {"get loop.detect": "Error"})
+    tab.load_group(repeating)
+    assert not loop.widget.get_visible()
+    answer(service, monkeypatch, {"get loop.detect": "> strict"})
+    tab.load_group(repeating)
+    assert loop.widget.get_visible() and loop.text() == "strict"

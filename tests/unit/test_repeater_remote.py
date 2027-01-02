@@ -398,4 +398,6 @@ def test_mock_mode_keeps_passwords_out_of_the_events_too() -> None:
     client.login_to_repeater("Relay", "pw")
     client.send_repeater_command("Relay", "set ro.password hunter2")
     assert client._mock_repeater_settings["ro.password"] == "hunter2"
+    client.send_repeater_command("Relay", "set  guest.password  hunter2")
+    client.send_repeater_command("Relay", "password hunter2")
     assert "hunter2" not in repr(client.poll_events())
