@@ -129,13 +129,20 @@ _PACKET_BUILDER = "openhop_core.protocol.packet_builder"
 
 
 def _export_logs(out: TextIO) -> None:
-    # Older rotated files may already contain the unfiltered packet-builder record.
+    # Current and rotated files may contain records written before live redaction.
     for path in get_log_files_chronological():
         with path.open() as source:
             for line in source:
                 prefix, marker, message = line.partition(f"[{_PACKET_BUILDER}] ")
                 if marker and message.lstrip().startswith("Message:"):
                     line = f"{prefix}{marker}Message: (text withheld)\n"
+                prefix, marker, message = line.partition("[Dispatcher] ")
+                if marker:
+                    # The live patterns match the message without the record terminator.
+                    message, newline, _ = message.partition("\n")
+                    for pattern, replacement in _WITHHELD:
+                        message = pattern.sub(replacement, message)
+                    line = f"{prefix}{marker}{message}{newline}"
                 out.write(line)
 
 
