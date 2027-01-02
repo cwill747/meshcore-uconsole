@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import struct
 
+import pytest
 from openhop_core.node.node import MeshNode
 from openhop_core.protocol import CryptoUtils, Identity, Packet
 from openhop_core.protocol.constants import PAYLOAD_TYPE_RESPONSE
@@ -199,7 +200,7 @@ def test_nothing_goes_to_a_repeater_without_a_login(tmp_path, monkeypatch) -> No
     client, requests = _client(tmp_path, monkeypatch, {})
     sent: list[str] = []
 
-    async def send_repeater_cli(peer_name, command, timeout=15.0):
+    async def send_repeater_cli(peer_name, command, timeout=15.0, tag=None):
         sent.append(command)
         return {"success": True, "response_text": "OK"}
 
@@ -217,7 +218,7 @@ def test_replies_to_earlier_commands_reach_the_console_as_late(tmp_path, monkeyp
 
     client, _requests = _client(tmp_path, monkeypatch, {})
 
-    async def send_repeater_cli(peer_name, command, timeout=15.0):
+    async def send_repeater_cli(peer_name, command, timeout=15.0, tag=None):
         return {"success": True, "response_text": "> 1.0", "stray_replies": ["OK"]}
 
     monkeypatch.setattr(client._session, "send_repeater_cli", send_repeater_cli, raising=False)
@@ -310,7 +311,7 @@ def test_only_read_only_cli_commands_retry_after_timeout(tmp_path, monkeypatch):
     client, _ = _client(tmp_path, monkeypatch, {})
     calls = []
 
-    async def send(peer_name, command):
+    async def send(peer_name, command, tag=None):
         calls.append(command)
         if len(calls) == 2:
             return {"success": True, "response_text": "> on"}
@@ -321,3 +322,98 @@ def test_only_read_only_cli_commands_retry_after_timeout(tmp_path, monkeypatch):
     assert result["response_text"] == "> on" and result["stray_replies"] == ["old"]
     client.send_repeater_command("Bergblick", "set repeat off")
     assert calls == ["get repeat", "get repeat", "set repeat off"]
+
+
+def test_gps_and_power_reads_retry_but_their_writes_do_not(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    calls: list[str] = []
+
+    async def send(peer_name, command, tag=None):
+        calls.append(command)
+        return {"success": False, "reason": "Command response timeout"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    reads = ["gps", "gps advert", "gps period", "gps fix", "powersaving"]
+    writes = ["gps on", "gps advert none", "gps period 0", "powersaving on", "gps setloc"]
+    for command in reads + writes:
+        client.send_repeater_command("Bergblick", command)
+    assert calls == [c for c in reads for _ in range(2)] + writes
+
+
+def test_a_password_change_leaves_no_password_in_the_events(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    sent: list[str] = []
+
+    async def send(peer_name, command, tag=None):
+        sent.append(command)
+        reply = "password now: hunter2"
+        return {"success": True, "response_text": reply, "stray_replies": [reply]}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    for command in ("password hunter2", "set ro.password hunter2"):
+        result = client.send_repeater_command("Bergblick", command)
+        assert result["response_text"] == "password now: hunter2"  # Settings checks it
+    assert sent == ["password hunter2", "set ro.password hunter2"]
+    assert "hunter2" not in repr(client._event_buffer)
+
+
+@pytest.mark.parametrize(
+    ("reply", "shown"),
+    [
+        ("password now: hunter2", "***"),
+        ("unknown config: ro.password hunter2", "unknown config: ro.password ***"),
+    ],
+)
+def test_a_password_echo_that_arrives_late_is_hidden(tmp_path, monkeypatch, reply, shown) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    data = {"peer_name": "Bergblick", "txt_type": 1, "message_text": f"a1|{reply}"}
+    late = [{"type": "mesh.message.new", "data": data}]
+    monkeypatch.setattr(client._session, "drain_events", lambda max_items: late, raising=False)
+    events = client.poll_events()  # what the Analyzer and the console get
+    late.clear()
+    events += client.poll_events()
+    assert [e["data"]["response_text"] for e in events if e["data"].get("late")] == [shown]
+    assert "hunter2" not in repr(events) + repr(client._event_history)
+
+
+def test_a_slow_answer_to_the_first_try_completes_the_second(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    tags: list[str | None] = []
+
+    async def send(peer_name, command, tag=None):
+        tags.append(tag)
+        return {"success": False, "reason": "Command response timeout"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    client.send_repeater_command("Bergblick", "gps fix")
+    client.send_repeater_command("Bergblick", "ver")
+    first, again, other, _again = tags
+    assert first and first == again != other
+
+
+def test_mock_mode_keeps_passwords_out_of_the_events_too() -> None:
+    from meshcore_console.mock import MockMeshcoreClient
+
+    client = MockMeshcoreClient()
+    client.login_to_repeater("Relay", "pw")
+    client.send_repeater_command("Relay", "set ro.password hunter2")
+    assert client._mock_repeater_settings["ro.password"] == "hunter2"
+    client.send_repeater_command("Relay", "set  guest.password  hunter2")
+    client.send_repeater_command("Relay", "password hunter2")
+    assert "hunter2" not in repr(client.poll_events())
+
+
+def test_the_client_tags_a_password_read_as_one(tmp_path, monkeypatch) -> None:
+    from meshcore_console.meshcore.operations import strip_cli_tag
+
+    client, _ = _client(tmp_path, monkeypatch, {})
+    tags: list[str] = []
+
+    async def send(peer_name, command, tag=None):
+        tags.append(tag)
+        return {"success": True, "response_text": "> x"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    client.send_repeater_command("Bergblick", "get guest.password")
+    client.send_repeater_command("Bergblick", "get af")
+    assert [strip_cli_tag(f"{t}|> x") for t in tags] == ["***", "> x"]

@@ -48,9 +48,10 @@ from meshcore_console.meshcore.discovery import (
     placeholder_name,
 )
 from meshcore_console.meshcore.logging_setup import install_radio_error_handler
-from meshcore_console.meshcore.operations import strip_cli_tag
+from meshcore_console.meshcore.operations import next_cli_tag, strip_cli_tag
 from meshcore_console.meshcore.text import repair_utf8
 from meshcore_console.meshcore.packet_store import PacketStore
+from meshcore_console.meshcore.repeater_settings import redact
 from meshcore_console.meshcore.repeater_store import RepeaterPasswordStore
 from meshcore_console.meshcore.session import OpenHopCoreSession
 from meshcore_console.meshcore.settings import MeshcoreSettings
@@ -861,6 +862,19 @@ class MeshcoreClient(MeshcoreService):
         while self._event_buffer:  # popleft is atomic; extend()+clear() lost appends
             events.append(self._event_buffer.popleft())
 
+        # A repeater echoes a changed admin password.  When that comes too late
+        # for its command it is an event like any message: hide it before the
+        # history, the Analyzer or the console see it.
+        for event in events:
+            data = event.get("data")
+            if isinstance(data, dict) and data.get("txt_type") == TXT_TYPE_CLI_DATA:
+                for key in ("message_text", "payload_text", "text"):
+                    if data.get(key):
+                        text = strip_cli_tag(str(data[key]))
+                        shown = redact("", text)[1]
+                        if shown != text or text == "***":
+                            data[key] = shown
+
         # Enrich packet events with sender names before processing/persisting
         self._enrich_sender_names(events)
 
@@ -1544,25 +1558,31 @@ class MeshcoreClient(MeshcoreService):
             }
         if not self._connected:
             self.connect()
+        tag = next_cli_tag(command)
         result = self._run_async(
-            self._session.send_repeater_cli(peer_name, command),
+            self._session.send_repeater_cli(peer_name, command, tag=tag),
             timeout=20.0,
         )
         stray = list(result.get("stray_replies", ()))
         # Only repeat recognized read-only commands. A timed-out write may
-        # already have taken effect. Each send allocates a new timestamp and tag.
+        # already have taken effect. Each send has a new timestamp, but both
+        # the same tag: a slow answer to the first is as good.
         if (
             result.get("reason") == "Command response timeout"
-            and re.fullmatch(r"ver|clock|get [a-zA-Z0-9_.-]+", command.strip())
+            and re.fullmatch(
+                r"ver|clock|gps( advert| period| fix)?|powersaving|get [a-zA-Z0-9_.-]+",
+                command.strip(),
+            )
             and self.get_repeater_login_state(peer_name) is login
         ):
             logger.debug("No reply to tagged read; retrying once under the same login")
             result = self._run_async(
-                self._session.send_repeater_cli(peer_name, command), timeout=20.0
+                self._session.send_repeater_cli(peer_name, command, tag=tag), timeout=20.0
             )
             stray.extend(result.get("stray_replies", ()))
             result["stray_replies"] = stray
         for text in stray:
+            text = redact("", text)[1]
             # replies to earlier commands that came in while this one waited
             self._append_event(
                 {
@@ -1570,14 +1590,15 @@ class MeshcoreClient(MeshcoreService):
                     "data": {"peer_name": peer_name, "late": True, "response_text": text},
                 }
             )
+        shown_command, shown_reply = redact(command, result.get("response_text"))
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
                 "data": {
                     "peer_name": peer_name,
-                    "command": command,
+                    "command": shown_command,
                     "success": result.get("success"),
-                    "response_text": result.get("response_text"),
+                    "response_text": shown_reply,
                 },
             }
         )

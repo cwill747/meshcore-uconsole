@@ -71,9 +71,40 @@ def test_values_firmware_would_refuse_are_refused(key: str, text: str) -> None:
 
 def test_admin_password_command() -> None:
     assert rs.admin_password_command("s3cret") == "password s3cret"
-    for bad in ("", "x" * 16, " lead"):
+    for bad in ("", "x" * 16, " lead", "\x01abc", "a\x00b", "a\x7f"):
         with pytest.raises(ValueError):
             rs.admin_password_command(bad)
+
+
+@pytest.mark.parametrize("key", ["guest.password", "ro.password"])
+def test_a_password_with_control_characters_is_refused(key: str) -> None:
+    """Up to v1.18 firmware saves one, but takes its login for another request."""
+    for bad in ("\x01abc", "a\x00b", "a\x7f"):
+        with pytest.raises(ValueError):
+            rs.changed_value(rs.BY_KEY[key], None, bad)
+
+
+@pytest.mark.parametrize("key", ["name", "owner.info"])
+def test_a_text_with_control_characters_is_refused(key: str) -> None:
+    """v1.19 drops such a command without a reply."""
+    for bad in ("a\x1bb", "a\x01", "a\tb"):
+        with pytest.raises(ValueError, match="control"):
+            rs.validate(rs.BY_KEY[key], bad)
+    assert rs.validate(rs.BY_KEY["owner.info"], "a\nb") == "a|b"
+
+
+def test_an_odd_advert_interval_is_refused() -> None:
+    """Firmware stores half the minutes: 61 would be 60."""
+    interval = rs.BY_KEY["advert.interval"]
+    with pytest.raises(ValueError, match="even"):
+        rs.validate(interval, "61")
+    assert [rs.validate(interval, v) for v in ("0", "62")] == ["0", "62"]
+
+
+def test_a_refused_password_is_not_shown() -> None:
+    run, _ = _runner({"set ro.password hunter2": "unknown config: ro.password hunter2"})
+    (result,) = rs.apply_settings(run, [("set ro.password hunter2", "ro.password")])
+    assert not result.ok and result.reply == "unknown config: ro.password ***"
 
 
 def test_display_value_shows_owner_info_line_breaks() -> None:
@@ -141,7 +172,7 @@ def test_only_changed_values_are_sent() -> None:
     assert rs.changed_value(lat, "51.3397", "51.34") == "51.34"
     assert rs.changed_value(radio, "869.618,62.500,8,8", "869.618,62.5,8,8") is None
     assert rs.changed_value(lat, None, "51.0") is None  # never read: never sent
-    assert rs.changed_value(rs.BY_KEY["loop.detect"], "aggressive", "") is None
+    assert rs.changed_value(rs.BY_KEY["gps.period"], "600", "600") is None  # not listed
     with pytest.raises(ValueError):
         rs.changed_value(lat, "51.3", "north")
 
@@ -150,3 +181,246 @@ def test_secrets_are_write_only() -> None:
     guest = rs.BY_KEY["guest.password"]
     assert rs.changed_value(guest, None, "") is None
     assert rs.changed_value(guest, None, "hunter2") == "hunter2"
+
+
+def test_every_setting_explains_itself() -> None:
+    for setting in rs.SETTINGS:
+        assert len(setting.help) > 20, setting.key
+
+
+# GPS replies as firmware v1.16-v1.18 and v1.19 word them
+OLD_FIX, OLD_NO_FIX = "on, active, fix, 9 sats", "on, active, no fix, 0 sats"
+NEW_FIX, NEW_NO_FIX = (
+    "> on, waiting, 9 sats 2h ago, periodic (3600s)",
+    "> on, active, no fix, continuous",
+)
+
+
+@pytest.mark.parametrize(
+    ("key", "reply", "value"),
+    [
+        ("gps", OLD_FIX, "on"),
+        ("gps", NEW_NO_FIX, "on"),
+        ("gps", "off", "off"),
+        ("gps", "> off, continuous", "off"),
+        ("gps", "gps provider not found", rs.UNSUPPORTED),
+        ("gps", "Error, gps provider not found", rs.UNSUPPORTED),
+        ("gps", "Unknown command", rs.UNSUPPORTED),
+        ("gps", "Can't find GPS", rs.UNSUPPORTED),  # to v1.18
+        ("gps", "on, deactivated, no fix, 0 sats", "off"),  # powered, but switched off
+        ("gps.advert", "> prefs", "prefs"),
+        ("gps.period", "> 0 (continuous)", "0"),
+        ("gps.period", "> 3600", "3600"),
+        ("gps.period", OLD_FIX, rs.UNSUPPORTED),  # before v1.19: the plain status
+        ("gps.period", "off", rs.UNSUPPORTED),
+        ("powersaving", "on", "on"),
+        ("powersaving", "Unknown command", rs.UNSUPPORTED),
+        ("dutycycle", "> 50.0%", "50.0"),
+        ("dutycycle", "??: dutycycle", rs.UNSUPPORTED),
+        ("gps", None, None),
+        ("powersaving", None, None),
+    ],
+)
+def test_settings_with_their_own_replies(key: str, reply: str | None, value: object) -> None:
+    assert rs.parse_value(rs.BY_KEY[key], reply) == value
+
+
+def test_settings_with_their_own_commands() -> None:
+    commands = [
+        rs.set_command(rs.BY_KEY[key], value)
+        for key, value in (
+            ("gps", "on"),
+            ("gps.advert", "share"),
+            ("gps.period", "3600"),
+            ("powersaving", "off"),
+            ("radio.rxgain", "off"),
+        )
+    ]
+    assert commands == [
+        "gps on",
+        "gps advert share",
+        "gps period 3600",
+        "powersaving off",
+        "set radio.rxgain off",
+    ]
+
+
+def test_without_gps_nothing_else_about_gps_is_asked() -> None:
+    run, sent = _runner({"gps": "Can't find GPS", "gps advert": "Unknown command"})
+    result = rs.read_settings(run, ["gps", "gps.advert", "gps.period"])
+    assert result.unsupported == ["gps", "gps.advert", "gps.period"]
+    assert sent == ["gps", "gps advert"]  # the policy works without a receiver
+
+
+def test_gps_status_is_kept_for_display() -> None:
+    run, _ = _runner({"gps": NEW_NO_FIX})
+    result = rs.read_settings(run, ["gps"])
+    assert result.values == {"gps": "on"}
+    assert result.details == {"gps": "on, active, no fix, continuous"}
+
+
+def test_airtime_factor_only_where_duty_cycle_is_missing() -> None:
+    run, sent = _runner({"get dutycycle": "> 50.0%"})
+    assert rs.read_settings(run, ["dutycycle", "af"]).unsupported == ["af"]
+    assert sent == ["get dutycycle"]
+    run, _ = _runner({"get dutycycle": "??: dutycycle", "get af": "> 1.0"})
+    assert rs.read_settings(run, ["dutycycle", "af"]).values == {"af": "1.0"}
+
+
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [
+        ("v1.18.0 (Build: 15-Oct-2026)", False),
+        ("v1.19.0 (Build: 3-Dec-2026)", True),
+        ("v2.0.0", True),
+        ("my build", False),
+    ],
+)
+def test_read_only_password_needs_v1_19_and_is_never_read(version: str, supported: bool) -> None:
+    run, sent = _runner({"ver": version})
+    result = rs.read_settings(run, ["ro.password"])
+    assert (result.unsupported == []) is supported
+    assert sent == ["ver"]  # not "get ro.password": the reply is the password
+
+
+def test_power_saving_answers_with_its_state() -> None:
+    for value, reply, ok in (
+        ("on", "on - Immediate effect", True),
+        ("on", "Board not supported", False),
+        ("off", "off", True),
+        ("on", "off", False),
+    ):
+        run, _ = _runner({f"powersaving {value}": reply})
+        assert rs.apply_settings(run, [(f"powersaving {value}", "powersaving")])[0].ok is ok
+
+
+def test_gps_switch_is_sent_last() -> None:
+    """Setting an update interval also turns GPS on in firmware."""
+    changes = [("gps off", "gps"), ("gps period 0", "gps.period")]
+    assert rs.in_sending_order(changes) == changes[::-1]
+
+
+def test_hiding_the_position_works_without_gps() -> None:
+    """v1.19 has the policy on every board, "gps advert" only on GPS boards."""
+    keys = ["gps", "gps.advert", "advert.loc", "gps.period"]
+    unknown = "Unknown command: gps advert"
+    run, _ = _runner({"gps": unknown, "gps advert": unknown, "get advert.loc": "> prefs"})
+    assert rs.read_settings(run, keys).values == {"advert.loc": "prefs"}
+    run, sent = _runner({"gps": "off", "gps advert": "> none", "gps period": "> 0 (continuous)"})
+    assert "advert.loc" in rs.read_settings(run, keys).unsupported
+    assert "get advert.loc" not in sent
+    # to v1.18, a build for GPS on a board whose receiver is missing
+    run, _ = _runner({"gps": "Can't find GPS", "gps advert": "> prefs"})
+    assert rs.read_settings(run, keys).values == {"gps.advert": "prefs"}
+
+
+@pytest.mark.parametrize("text", ["nan", "inf", "-inf"])
+def test_only_finite_numbers_are_sent(text: str) -> None:
+    for setting in rs.SETTINGS:
+        if setting.kind in ("int", "float"):
+            with pytest.raises(ValueError):
+                rs.validate(setting, text)
+
+
+def test_duty_cycle_stays_where_every_radio_profile_can_still_answer() -> None:
+    assert rs.validate(rs.BY_KEY["dutycycle"], "10") == "10"
+    for key, value in (("dutycycle", "9"), ("af", "9.5")):
+        with pytest.raises(ValueError):
+            rs.validate(rs.BY_KEY[key], value)
+
+
+def test_a_blank_password_is_refused_not_sent_as_empty() -> None:
+    """v1.19 takes "set ro.password " for turning read-only logins off."""
+    for key in ("ro.password", "guest.password"):
+        for text in ("   ", " lead", "trail "):
+            with pytest.raises(ValueError):
+                rs.changed_value(rs.BY_KEY[key], None, text)
+
+
+def test_a_lost_connection_counts_as_no_reply() -> None:
+    def run(command: str) -> dict:
+        if command == "gps period 900":
+            return {"success": True, "response_text": "OK"}
+        raise TimeoutError
+
+    changes = [("gps period 900", "gps.period"), ("gps off", "gps")]
+    results = rs.apply_settings(run, changes)
+    assert [(r.key, r.ok, r.answered) for r in results] == [
+        ("gps.period", True, True),
+        ("gps", False, False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("command", "reply", "shown"),
+    [
+        ("set ro.password hunter2", "OK", ("set ro.password ***", "OK")),
+        ("set guest.password a b", "OK", ("set guest.password ***", "OK")),
+        ("get ro.password", "> hunter2", ("get ro.password", "***")),
+        ("password hunter2", "password now: hunter2", ("password ***", "***")),
+        ("get bridge.secret", "> hunter2", ("get bridge.secret", "***")),
+        (
+            "set bridge.secret hunter2",
+            "unknown config: bridge.secret hunter2",
+            ("set bridge.secret ***", "unknown config: bridge.secret ***"),
+        ),
+        ("set prv.key 00ff", "OK", ("set prv.key ***", "OK")),
+        ("", "unknown config: bridge.secret hunter2", ("", "unknown config: bridge.secret ***")),
+        ("get lat", "> 51.3", ("get lat", "> 51.3")),
+        ("set ro.password hunter2", None, ("set ro.password ***", None)),
+        # firmware repeats a setting it doesn't know, with its value
+        (
+            "set ro.password hunter2",
+            "unknown config: ro.password hunter2",
+            ("set ro.password ***", "unknown config: ro.password ***"),
+        ),
+        (
+            "set password hunter2",
+            "unknown config: password hunter2",
+            ("set password ***", "unknown config: password ***"),
+        ),
+        (
+            "set  ro.password  hunter2",
+            "unknown config:  ro.password  hunter2",
+            ("set  ro.password ***", "unknown config:  ro.password ***"),
+        ),
+        ("set foo 1", "unknown config: foo 1", ("set foo 1", "unknown config: foo 1")),
+    ],
+)
+def test_passwords_stay_out_of_events(command: str, reply: str | None, shown: tuple) -> None:
+    assert rs.redact(command, reply) == shown
+
+
+@pytest.mark.parametrize(
+    ("reply", "position"),
+    [
+        ("> Fix (9 sat): 51.340512, -12.374820", ("51.340512", "-12.374820", "")),
+        ("> Fix 2h ago (9 sat): 51.340512, 12.374820", ("51.340512", "12.374820", "2h")),
+        ("> Fix 12s ago (0 sat), acq 5s: -1.5, 0.000001", ("-1.5", "0.000001", "12s")),
+    ],
+)
+def test_gps_fix_reply(reply: str, position: tuple) -> None:
+    assert rs.parse_gps_fix(reply) == position
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [
+        (None, "No reply"),
+        ("> No fix, acq 5s", "no position yet"),
+        ("Error, gps provider not found", "no GPS"),
+        ("gps provider not found", "no GPS"),
+        ("Can't find GPS", "no GPS"),
+        (OLD_FIX, "v1.19"),  # older firmware answers "gps fix" like "gps"
+        (OLD_NO_FIX, "v1.19"),
+        ("off", "v1.19"),
+    ],
+)
+def test_gps_fix_without_a_position_says_why(reply: str | None, why: str) -> None:
+    with pytest.raises(ValueError, match=why):
+        rs.parse_gps_fix(reply)
+
+
+def test_an_endless_number_is_out_of_range_not_a_crash() -> None:
+    with pytest.raises(ValueError):
+        rs.validate(rs.BY_KEY["tx"], "9" * 310)

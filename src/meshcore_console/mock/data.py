@@ -38,7 +38,7 @@ MOCK_GPS_WAYPOINTS: list[tuple[float, float]] = [
 
 
 MOCK_CLI_RESPONSES: dict[str, str] = {
-    "ver": "MeshCore Repeater v1.12.3\nBoard: Heltec V3\nBuild: 2025-04-10",
+    "ver": "MeshCore Repeater v1.19.0\nBoard: Heltec V3\nBuild: 2025-04-10",
     "neighbors": (
         "Neighbors (3):\n"
         "  Alice     -67 dBm  SNR  8.5  0 hops\n"

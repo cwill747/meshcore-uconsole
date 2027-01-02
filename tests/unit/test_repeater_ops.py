@@ -9,6 +9,7 @@ those methods.
 
 from __future__ import annotations
 
+import pytest
 import asyncio
 import inspect
 import struct
@@ -277,7 +278,7 @@ def test_cli_tags_change_per_command_and_strip_off() -> None:
     tags = [next_cli_tag() for _ in range(3)]
     assert len(set(tags)) == 3
     assert all(len(t) == 2 and t.isalnum() and t == t.lower() for t in tags)
-    assert strip_cli_tag(f"{tags[0]}|> 869.618") == "> 869.618"
+    assert strip_cli_tag(f"{tags[0]}|OK") == "OK"
     assert strip_cli_tag("> 869.618") == "> 869.618"
 
 
@@ -380,3 +381,54 @@ def test_dm_reports_no_ack() -> None:
     node.dispatcher = AckAfter(ack_from=99)
     result = run(send_text(node=node, peer_name="Bergblick", message="hi"))
     assert result == {"success": False, "attempts": 3, "crc": node.dispatcher.crcs[-1]}
+
+
+@pytest.mark.parametrize("command", ["get guest.password", " get ro.password", "get bridge.secret"])
+def test_a_password_that_arrives_late_is_hidden(command) -> None:
+    """Its tag says what it is: also after a restart, and no other command has it."""
+    secret = next_cli_tag(command)
+    others = {next_cli_tag("get af") for _ in range(36 * 36)}
+    assert secret not in others and len(others) == 36 * 36
+    assert strip_cli_tag(f"{secret}|> hunter2") == "***"
+    assert strip_cli_tag(f"{min(others)}|> 1.0") == "> 1.0"
+
+    def send(node, command, **kw):
+        return run(
+            send_repeater_command(
+                node=node, peer_name="Bergblick", command=command, timeout=0.2, **kw
+            )
+        )
+
+    result = send(cli_node(f"{secret}|> hunter2", "a1|v1.19.0")[0], "ver", tag="a1")
+    assert result["response_text"] == "v1.19.0" and result["stray_replies"] == ["***"]
+    # a one-character command has no tag to tell its reply by
+    result = send(cli_node(f"{secret}|> hunter2", "Unknown command")[0], "?")
+    assert result["response_text"] == "Unknown command" and result["stray_replies"] == ["***"]
+    # the one who asked in time gets it
+    result = send(cli_node(f"{secret}|> hunter2")[0], command, tag=secret)
+    assert result["response_text"] == "> hunter2"
+
+
+def test_one_password_cannot_pass_for_another() -> None:
+    first = {next_cli_tag(f"get {key}")[0] for key in ("guest.password", "ro.password", "af")}
+    assert len(first) == 3
+
+
+def test_other_commands_do_not_use_up_the_tags_for_passwords() -> None:
+    def read_after_35_others() -> str:
+        for _ in range(35):
+            next_cli_tag("clock")
+        return next_cli_tag("get guest.password")
+
+    assert len({read_after_35_others() for _ in range(36)}) == 36
+
+
+def test_a_password_read_gets_its_tag_by_default(monkeypatch) -> None:
+    texts = sent_texts(monkeypatch)
+    for command in ("get guest.password", "get af"):
+        run(
+            send_repeater_command(
+                node=cli_node()[0], peer_name="Bergblick", command=command, timeout=0.05
+            )
+        )
+    assert [strip_cli_tag(t[:3] + "> x") for t in texts] == ["***", "> x"]

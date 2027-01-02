@@ -735,7 +735,9 @@ class OpenHopCoreSession:
             raise RuntimeError("Session is not started.")
         return await send_logout(node=self._node, peer_name=peer_name)
 
-    async def send_repeater_cli(self, peer_name: str, command: str, timeout: float = 15.0) -> dict:
+    async def send_repeater_cli(
+        self, peer_name: str, command: str, timeout: float = 15.0, tag: str | None = None
+    ) -> dict:
         if self._node is None:
             raise RuntimeError("Session is not started.")
         return await send_repeater_command(
@@ -744,6 +746,7 @@ class OpenHopCoreSession:
             command=command,
             timeout=timeout,
             timestamp=self.next_request_timestamp(),
+            tag=tag,
         )
 
     async def repeater_request(

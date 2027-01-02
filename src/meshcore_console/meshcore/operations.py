@@ -27,17 +27,28 @@ TXT_TYPE_CLI_DATA = 1
 _TAG_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 _TAG_COUNT = len(_TAG_DIGITS) ** 2
 _cli_tags = itertools.count(random.randrange(_TAG_COUNT))
-_TAG_RE = re.compile(r"[0-9a-z]{2}\|")
+_TAG_RE = re.compile(r"[0-9a-zGRB][0-9a-z]\|")
+# The reply to a command that reads a password doesn't say what it is.  Its tag
+# does, with a first letter of its own: it can't pass for the reply to any other
+# command, nor be shown when it comes late, even after a restart.
+_SECRET_READ = re.compile(r"\s*get (guest\.password|ro\.password|bridge\.secret)")
+_SECRET_TAGS = {"guest.password": "G", "ro.password": "R", "bridge.secret": "B"}
+_secret_reads = itertools.count(random.randrange(len(_TAG_DIGITS)))
 
 
-def next_cli_tag() -> str:
+def next_cli_tag(command: str = "") -> str:
+    secret = _SECRET_READ.match(command)
+    if secret:
+        return _SECRET_TAGS[secret[1]] + _TAG_DIGITS[next(_secret_reads) % len(_TAG_DIGITS)]
     n = next(_cli_tags) % _TAG_COUNT
     return _TAG_DIGITS[n // len(_TAG_DIGITS)] + _TAG_DIGITS[n % len(_TAG_DIGITS)]
 
 
 def strip_cli_tag(text: str) -> str:
-    """A CLI reply without the tag the repeater reflected."""
-    return text[3:] if _TAG_RE.match(text) else text
+    """A late CLI reply without the tag the repeater reflected, or any password read."""
+    if not _TAG_RE.match(text):
+        return text
+    return "***" if text[0] in _SECRET_TAGS.values() else text[3:]
 
 
 def _resolve_contact(node: MeshNodeProtocol, peer_name: str) -> object:
@@ -427,14 +438,14 @@ async def send_repeater_command(
     Replies with another tag come back in ``stray_replies``.  ``tag`` is two
     characters, by default the next from ``next_cli_tag()``; a command of
     fewer than 2 characters goes out untagged (firmware strips a prefix only
-    from a longer one) and takes any reply.
+    from a longer one) and takes any reply without a tag.
     """
     from openhop_core.protocol.packet_builder import PacketBuilder
 
     contact = _text_message_contact(_resolve_contact(node, peer_name))
     body = command.lstrip()  # firmware skips leading spaces before the tag, not after
     if tag is None:
-        tag = next_cli_tag()
+        tag = next_cli_tag(body)
     if len(body) < 2:
         tag = ""
     prefix = f"{tag}|" if tag else ""
@@ -451,7 +462,7 @@ async def send_repeater_command(
         sender_key = getattr(sender_contact, "public_key", None)
         if sender_key is not None and sender_key != expected_key:
             return
-        if not message_text.startswith(prefix):
+        if not message_text.startswith(prefix) or (not tag and _TAG_RE.match(message_text)):
             # A reply to an earlier command.  openhop_core removed this
             # waiter before calling it (one reply completes one command):
             # wait on for this command's own reply.

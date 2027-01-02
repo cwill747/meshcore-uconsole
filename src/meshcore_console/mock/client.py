@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Callable
 from uuid import uuid4
 
+from meshcore_console.meshcore.repeater_settings import redact
 from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.enums import EventType, PayloadType
 from meshcore_console.core.models import (
@@ -65,15 +66,23 @@ class MockMeshcoreClient(MeshcoreService):
             "loop.detect": "minimal",
             "path.hash.mode": "0",
             "multi.acks": "0",
-            "af": "1.0",
+            "dutycycle": "50.0%",
             "rxdelay": "0.0",
             "txdelay": "0.5",
             "direct.txdelay": "0.2",
             "radio": "869.618,62.5,8,8",
             "tx": "22",
-            "allow.read.only": "off",
+            "radio.rxgain": "on",
             "guest.password": "",
+            "ro.password": "",
         }
+        # GPS and power saving have commands of their own; None = no GPS
+        self._mock_repeater_gps: dict[str, str] | None = {
+            "": "on",
+            "advert": "prefs",
+            "period": "0",
+        }
+        self._mock_repeater_powersaving = "off"
 
         self._repeater_sessions: dict[str, RepeaterLoginState] = {}
         self._saved_passwords: dict[str, str] = {}
@@ -479,14 +488,15 @@ class MockMeshcoreClient(MeshcoreService):
         response_text = self._mock_setting_reply(command.strip()) or (
             MOCK_CLI_RESPONSES.get(stripped) or MOCK_CLI_RESPONSES.get(cmd_key, f"OK: {command}")
         )
+        shown_command, shown_reply = redact(command, response_text)
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
                 "data": {
                     "peer_name": peer_name,
-                    "command": command,
+                    "command": shown_command,
                     "success": True,
-                    "response_text": response_text,
+                    "response_text": shown_reply,
                 },
             }
         )
@@ -500,6 +510,13 @@ class MockMeshcoreClient(MeshcoreService):
     def _mock_setting_reply(self, command: str) -> str | None:
         """A repeater's settings, answering "get <key>" / "set <key> <value>"."""
         verb, _, rest = command.partition(" ")
+        if verb == "gps":
+            return self._mock_gps_reply(rest)
+        if verb == "powersaving":
+            self._mock_repeater_powersaving = rest or self._mock_repeater_powersaving
+            return "on - Immediate effect" if rest == "on" else self._mock_repeater_powersaving
+        if command in ("clear stats", "advert.zerohop", "discover.neighbors"):
+            return "OK"
         key, _, value = rest.partition(" ")
         if verb == "get":
             value = self._mock_repeater_settings.get(key)
@@ -508,6 +525,27 @@ class MockMeshcoreClient(MeshcoreService):
             self._mock_repeater_settings[key] = value
             return "OK - reboot to apply" if key == "radio" else "OK"
         return None
+
+    def _mock_gps_reply(self, rest: str) -> str:
+        """The "gps ..." commands, worded as firmware v1.19 does."""
+        gps = self._mock_repeater_gps
+        if gps is None:
+            return "Error, gps provider not found"
+        what, _, value = rest.partition(" ")
+        if what == "setloc":
+            self._mock_repeater_settings |= {"lat": "51.340512", "lon": "12.374820"}
+        elif what == "fix":
+            return "> Fix (9 sat): 51.340512, 12.374820"
+        elif what in ("on", "off"):
+            gps[""] = what
+        elif value:
+            gps[what] = value
+            if what == "period":
+                gps[""] = "on"  # as firmware does
+        elif what in gps:
+            on = "on, active, 9 sats 5s ago, continuous"
+            return f"> {gps[what]}" if what else f"> {on if gps[''] == 'on' else 'off, continuous'}"
+        return "OK"
 
     def get_repeater_status(self, peer_name: str) -> dict | None:
         if peer_name not in self._repeater_sessions:
