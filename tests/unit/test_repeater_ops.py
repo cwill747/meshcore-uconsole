@@ -414,6 +414,15 @@ def test_one_password_cannot_pass_for_another() -> None:
     assert len(first) == 3
 
 
+def test_other_commands_do_not_use_up_the_tags_for_passwords() -> None:
+    def read_after_35_others() -> str:
+        for _ in range(35):
+            next_cli_tag("clock")
+        return next_cli_tag("get guest.password")
+
+    assert len({read_after_35_others() for _ in range(36)}) == 36
+
+
 def test_a_password_read_gets_its_tag_by_default(monkeypatch) -> None:
     texts = sent_texts(monkeypatch)
     for command in ("get guest.password", "get af"):

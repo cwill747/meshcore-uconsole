@@ -33,13 +33,15 @@ _TAG_RE = re.compile(r"[0-9a-zGRB][0-9a-z]\|")
 # command, nor be shown when it comes late, even after a restart.
 _SECRET_READ = re.compile(r"\s*get (guest\.password|ro\.password|bridge\.secret)")
 _SECRET_TAGS = {"guest.password": "G", "ro.password": "R", "bridge.secret": "B"}
+_secret_reads = itertools.count(random.randrange(len(_TAG_DIGITS)))
 
 
 def next_cli_tag(command: str = "") -> str:
-    n = next(_cli_tags) % _TAG_COUNT
     secret = _SECRET_READ.match(command)
-    first = _SECRET_TAGS[secret[1]] if secret else _TAG_DIGITS[n // len(_TAG_DIGITS)]
-    return first + _TAG_DIGITS[n % len(_TAG_DIGITS)]
+    if secret:
+        return _SECRET_TAGS[secret[1]] + _TAG_DIGITS[next(_secret_reads) % len(_TAG_DIGITS)]
+    n = next(_cli_tags) % _TAG_COUNT
+    return _TAG_DIGITS[n // len(_TAG_DIGITS)] + _TAG_DIGITS[n % len(_TAG_DIGITS)]
 
 
 def strip_cli_tag(text: str) -> str:
