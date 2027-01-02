@@ -92,3 +92,18 @@ def test_disconnect_expires_mock_repeater_login():
     assert client.get_repeater_owner_info("QA") is None
     assert client.get_repeater_access_list("QA") is None
     assert client.get_repeater_neighbours("QA") is None
+
+
+def test_admin_password_write_skips_recall_and_masks_transcript(monkeypatch):
+    from unittest.mock import Mock
+
+    from meshcore_console.ui_gtk.views.admin import AdminView
+
+    # Inspect the transcript before the worker thread has had a reply.
+    monkeypatch.setattr("threading.Thread.start", lambda _thread: None)
+    view = Mock(_command_history=["ver"])
+    view._refused_while_busy.return_value = False
+    for value in ("sample phrase", "***"):
+        AdminView._send_command(view, f"set ro.password {value}")
+        view._append_console_command.assert_called_with("set ro.password ***")
+        assert view._command_history == ["ver"]

@@ -244,6 +244,37 @@ def test_a_changed_password_is_not_shown(client, monkeypatch, capsys) -> None:
     assert "password now: ***" in out and "s3cret" not in out + err
 
 
+def test_session_excludes_passwords_from_readline_history(client, monkeypatch):
+    from types import SimpleNamespace
+
+    history = ["ver"]
+    readline = SimpleNamespace(
+        get_current_history_length=lambda: len(history), remove_history_item=history.pop
+    )
+    monkeypatch.setitem(sys.modules, "readline", readline)
+    commands = iter(["set ro.password sample phrase", "get advert.interval", "exit"])
+
+    def typed(prompt):
+        history.append(next(commands))
+        return history[-1]
+
+    monkeypatch.setattr("builtins.input", typed)
+    assert run(monkeypatch, "Relay 2") == 0
+    assert history == ["ver", "get advert.interval", "exit"]
+
+
+def test_a_refused_password_is_masked_on_stdout_and_stderr(client, monkeypatch, capsys):
+    reply = "unknown config: ro.password sample phrase"
+    client.replies["set ro.password sample phrase"] = reply
+    late = {"late": True, "peer_name": "Relay 2", "response_text": reply}
+    client.events = [[{"type": "repeater_command_response", "data": late}]]
+    assert run(monkeypatch, "Relay 2", "set ro.password sample phrase") == 1
+    out, err = capsys.readouterr()
+    assert out == "unknown config: ro.password ***\n"
+    assert "(late reply from Relay 2) unknown config: ro.password ***" in err
+    assert "sample phrase" not in out + err
+
+
 @pytest.mark.parametrize("command", ["region load", " region  load x", "region load\0", "ver\0x"])
 def test_region_load_and_cut_off_commands_are_never_sent(
     client, monkeypatch, capsys, command

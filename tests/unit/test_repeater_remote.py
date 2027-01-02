@@ -231,6 +231,56 @@ def test_replies_to_earlier_commands_reach_the_console_as_late(tmp_path, monkeyp
     assert shown[1]["response_text"] == "> 1.0" and "late" not in shown[1]
 
 
+def test_password_replies_are_private_in_events(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    replies = {
+        "set ro.password sample phrase": "unknown config: ro.password sample phrase",
+        "password sample phrase": "password now: sample phrase",
+        "get guest.password": "> sample phrase",
+    }
+
+    async def send(peer_name, command, **kwargs):
+        return {
+            "success": True,
+            "command": command,
+            "response_text": replies[command],
+            "stray_replies": ["unknown config: guest.password sample phrase"],
+        }
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    result = client.send_repeater_command("Bergblick", "set ro.password sample phrase")
+    assert result["response_text"] == "unknown config: ro.password ***"
+    assert result["stray_replies"] == ["unknown config: guest.password ***"]
+    assert "sample phrase" not in repr(result)
+    for command in ("password sample phrase", "get guest.password"):
+        # The requesting caller still gets the confirmation or explicit read.
+        assert (
+            client.send_repeater_command("Bergblick", command)["response_text"] == replies[command]
+        )
+    assert "sample phrase" not in repr(client._event_buffer)
+    assert "sample phrase" not in repr(client.poll_events()) + repr(client.list_recent_events())
+
+
+def test_password_refusal_without_a_waiter_is_masked_before_delivery(tmp_path, monkeypatch) -> None:
+    client, _ = _client(tmp_path, monkeypatch, {})
+    raw = "k3|unknown config: ro.password sample phrase"
+    data = {
+        "txt_type": 1,
+        "sender_name": "Bergblick",
+        "message_text": raw,
+        "payload_text": raw,
+        "text": raw,
+    }
+    pending = [{"type": "mesh.message.new", "data": data}]
+    monkeypatch.setattr(client._session, "drain_events", lambda max_items: pending)
+    events = client.poll_events()
+    pending.clear()
+    events += client.poll_events()
+    late = [e["data"]["response_text"] for e in events if e["data"].get("late")]
+    assert late == ["unknown config: ro.password ***"]
+    assert "sample phrase" not in repr(events) + repr(client.list_recent_events())
+
+
 def test_neighbours_are_fetched_page_by_page(tmp_path, monkeypatch) -> None:
     first = [(bytes([0xA0 + i]) * 6, 10 * i, 8) for i in range(11)]
     pages = [neighbours_page(13, first), neighbours_page(13, [(b"\x13" * 6, 600, -12)] * 2)]
