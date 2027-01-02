@@ -71,9 +71,31 @@ def test_values_firmware_would_refuse_are_refused(key: str, text: str) -> None:
 
 def test_admin_password_command() -> None:
     assert rs.admin_password_command("s3cret") == "password s3cret"
-    for bad in ("", "x" * 16, " lead"):
+    for bad in ("", "x" * 16, " lead", "\x01abc", "a\x00b", "a\x7f"):
         with pytest.raises(ValueError):
             rs.admin_password_command(bad)
+
+
+@pytest.mark.parametrize("key", ["guest.password", "ro.password"])
+def test_a_password_with_control_characters_is_refused(key: str) -> None:
+    """Up to v1.18 firmware saves one, but takes its login for another request."""
+    for bad in ("\x01abc", "a\x00b", "a\x7f"):
+        with pytest.raises(ValueError):
+            rs.changed_value(rs.BY_KEY[key], None, bad)
+
+
+def test_an_odd_advert_interval_is_refused() -> None:
+    """Firmware stores half the minutes: 61 would be 60."""
+    interval = rs.BY_KEY["advert.interval"]
+    with pytest.raises(ValueError, match="even"):
+        rs.validate(interval, "61")
+    assert [rs.validate(interval, v) for v in ("0", "62")] == ["0", "62"]
+
+
+def test_a_refused_password_is_not_shown() -> None:
+    run, _ = _runner({"set ro.password hunter2": "unknown config: ro.password hunter2"})
+    (result,) = rs.apply_settings(run, [("set ro.password hunter2", "ro.password")])
+    assert not result.ok and result.reply == "unknown config: ro.password ***"
 
 
 def test_display_value_shows_owner_info_line_breaks() -> None:

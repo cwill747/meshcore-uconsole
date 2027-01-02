@@ -27,26 +27,24 @@ TXT_TYPE_CLI_DATA = 1
 _TAG_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz"
 _TAG_COUNT = len(_TAG_DIGITS) ** 2
 _cli_tags = itertools.count(random.randrange(_TAG_COUNT))
-_TAG_RE = re.compile(r"[0-9a-z]{2}\|")
+_TAG_RE = re.compile(r"[0-9a-zP][0-9a-z]\|")
+# The reply to a command that reads a password doesn't say what it is.  Its tag
+# does ("P" and a digit): it can't pass for the reply to any other command, nor
+# be shown when it comes late, even after a restart.
+_PASSWORD_READ = re.compile(r"\s*get (guest|ro)\.password")
 
 
-def next_cli_tag() -> str:
+def next_cli_tag(command: str = "") -> str:
     n = next(_cli_tags) % _TAG_COUNT
-    return _TAG_DIGITS[n // len(_TAG_DIGITS)] + _TAG_DIGITS[n % len(_TAG_DIGITS)]
-
-
-# Whether the command with a tag reads a password: its reply doesn't say so.
-_PASSWORD_READ = re.compile(r"get (guest|ro)\.password")
-_reads_password: dict[str, bool] = {}
+    first = "P" if _PASSWORD_READ.match(command) else _TAG_DIGITS[n // len(_TAG_DIGITS)]
+    return first + _TAG_DIGITS[n % len(_TAG_DIGITS)]
 
 
 def strip_cli_tag(text: str) -> str:
     """A late CLI reply without the tag the repeater reflected, or any password read."""
     if not _TAG_RE.match(text):
         return text
-    tag, reply = text[:2], text[3:]
-    # A value asked for before a restart ("> ...") may be a password too.
-    return "***" if _reads_password.get(tag, reply.startswith(">")) else reply
+    return "***" if text[0] == "P" else text[3:]
 
 
 def _resolve_contact(node: MeshNodeProtocol, peer_name: str) -> object:
@@ -443,10 +441,9 @@ async def send_repeater_command(
     contact = _text_message_contact(_resolve_contact(node, peer_name))
     body = command.lstrip()  # firmware skips leading spaces before the tag, not after
     if tag is None:
-        tag = next_cli_tag()
+        tag = next_cli_tag(body)
     if len(body) < 2:
         tag = ""
-    _reads_password[tag] = _PASSWORD_READ.match(body) is not None
     prefix = f"{tag}|" if tag else ""
 
     text_handler = node.dispatcher.text_message_handler

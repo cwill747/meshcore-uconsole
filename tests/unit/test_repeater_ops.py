@@ -383,46 +383,38 @@ def test_dm_reports_no_ack() -> None:
     assert result == {"success": False, "attempts": 3, "crc": node.dispatcher.crcs[-1]}
 
 
-@pytest.mark.parametrize("command", ["get guest.password", "get ro.password"])
+@pytest.mark.parametrize("command", ["get guest.password", " get ro.password"])
 def test_a_password_that_arrives_late_is_hidden(command) -> None:
-    from meshcore_console.meshcore.operations import strip_cli_tag
+    """Its tag says what it is: also after a restart, and no other command has it."""
+    secret = next_cli_tag(command)
+    others = {next_cli_tag("get af") for _ in range(36 * 36)}
+    assert secret not in others and len(others) == 36 * 36
+    assert strip_cli_tag(f"{secret}|> hunter2") == "***"
+    assert strip_cli_tag(f"{min(others)}|> 1.0") == "> 1.0"
 
-    def send(node, command, tag):
+    def send(node, command, **kw):
         return run(
             send_repeater_command(
-                node=node, peer_name="Bergblick", command=command, timeout=0.2, tag=tag
+                node=node, peer_name="Bergblick", command=command, timeout=0.2, **kw
             )
         )
 
-    assert send(cli_node()[0], command, "k3")["success"] is False
-    result = send(cli_node("k3|> hunter2", "a1|v1.19.0")[0], "ver", "a1")
+    result = send(cli_node(f"{secret}|> hunter2", "a1|v1.19.0")[0], "ver", tag="a1")
     assert result["response_text"] == "v1.19.0" and result["stray_replies"] == ["***"]
-    assert strip_cli_tag("k3|> hunter2") == "***"  # between two commands
-    # the one who asked in time gets it, and the tag is free for the next command
-    assert send(cli_node("k3|> hunter2")[0], command, "k3")["response_text"] == "> hunter2"
-    send(cli_node()[0], "get af", "k3")
-    assert strip_cli_tag("k3|> 1.0") == "> 1.0"
+    # a one-character command has no tag to tell its reply by
+    result = send(cli_node(f"{secret}|> hunter2", "Unknown command")[0], "?")
+    assert result["response_text"] == "Unknown command" and result["stray_replies"] == ["***"]
+    # the one who asked in time gets it
+    result = send(cli_node(f"{secret}|> hunter2")[0], command, tag=secret)
+    assert result["response_text"] == "> hunter2"
 
 
-def test_a_value_asked_for_before_a_restart_is_hidden(monkeypatch) -> None:
-    from meshcore_console.meshcore import operations
-
-    monkeypatch.setattr(operations, "_reads_password", {})
-    assert operations.strip_cli_tag("k3|> hunter2") == "***"  # it may be a password
-    assert operations.strip_cli_tag("k3|OK") == "OK"
-
-
-def test_a_late_tagged_reply_does_not_complete_an_untagged_command() -> None:
-    run(
-        send_repeater_command(
-            node=cli_node()[0],
-            peer_name="Bergblick",
-            command="get guest.password",
-            timeout=0.05,
-            tag="k3",
+def test_a_password_read_gets_its_tag_by_default(monkeypatch) -> None:
+    texts = sent_texts(monkeypatch)
+    for command in ("get guest.password", "get af"):
+        run(
+            send_repeater_command(
+                node=cli_node()[0], peer_name="Bergblick", command=command, timeout=0.05
+            )
         )
-    )
-    node, _th = cli_node("k3|> hunter2", "Unknown command")
-    result = run(send_repeater_command(node=node, peer_name="Bergblick", command="?", timeout=1))
-    assert result["response_text"] == "Unknown command"
-    assert result["stray_replies"] == ["***"]
+    assert [strip_cli_tag(t[:3] + "> x") for t in texts] == ["***", "> x"]

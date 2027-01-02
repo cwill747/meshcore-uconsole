@@ -414,3 +414,58 @@ def test_a_setting_that_reads_again_is_shown_again(form, monkeypatch) -> None:
     answer(service, monkeypatch, {"get loop.detect": "> strict"})
     tab.load_group(repeating)
     assert loop.widget.get_visible() and loop.text() == "strict"
+
+
+@pytest.mark.parametrize("reply", ["Board not supported", "Bridge not supported"])
+def test_power_saving_a_board_refuses_is_sent_once(form, monkeypatch, reply) -> None:
+    service, tab, groups = form
+    power = groups[rs.POWER]
+    sent = answer(service, monkeypatch, {"powersaving": "off"})
+    tab.load_group(power)
+    saving = field(power, "powersaving")
+    sent = []
+    monkeypatch.setattr(
+        service,
+        "send_repeater_command",
+        lambda _peer, command: sent.append(command) or {"success": True, "response_text": reply},
+    )
+    saving.widget.set_active(True)
+    tab.apply_group(power)
+    tab.apply_group(power)
+    assert sent == ["powersaving on"]
+    assert saving.result.get_text() == reply and not saving.widget.get_active()
+
+
+def test_the_age_of_a_gps_position_stays_until_it_is_sent(form, monkeypatch) -> None:
+    service, tab, groups = form
+    identity = groups[rs.IDENTITY]
+    tab._advert_check.set_active(False)
+    tab.load_group(identity)
+    answer(service, monkeypatch, {"gps fix": "> Fix 10h ago (9 sat): 12.500000, 34.500000"})
+    tab._use_remote_position()
+    lat, name = field(identity, "lat"), field(identity, "name")
+    good = name.text()
+    name.widget.set_text("a:b")
+    tab.apply_group(identity)
+    assert lat.result.get_text() == "Filled in from GPS, 10h ago"
+    name.widget.set_text(good + "2")
+    lost = drop(service, monkeypatch, f"set name {good}2", executed=False)
+    tab.apply_group(identity)
+    assert lost == [f"set name {good}2"]  # the position is still to be sent
+    assert lat.result.get_text() == "Filled in from GPS, 10h ago"
+    tab._use_remote_position()
+    assert "10h ago" in identity.note.get_text()
+    lat.widget.set_text("13")  # now it is no longer the GPS position
+    assert lat.result.get_text() == "" and identity.note.get_text() == ""
+
+
+def test_a_password_field_hidden_once_is_shown_when_supported(form, monkeypatch) -> None:
+    service, tab, groups = form
+    access = groups[rs.ACCESS]
+    ro = field(access, "ro.password")
+    answer(service, monkeypatch, {"ver": "v1.18.0"})
+    tab.load_group(access)
+    assert not ro.widget.get_visible()
+    answer(service, monkeypatch, {"ver": "v1.19.0"})
+    tab.load_group(access)
+    assert ro.widget.get_visible()

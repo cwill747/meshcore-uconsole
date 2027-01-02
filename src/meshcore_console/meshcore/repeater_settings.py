@@ -39,6 +39,7 @@ class RepeaterSetting:
     unit: str = ""
     minimum: float | None = None
     maximum: float | None = None
+    step: int = 1
     zero_is_off: bool = False  # 0 is accepted outside [minimum, maximum]
     choices: tuple[str, ...] = ()
     labels: tuple[str, ...] = ()  # what the form shows for each choice
@@ -143,10 +144,11 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         ADVERTS,
         "int",
         help="How often the repeater announces itself to direct neighbours only (zero hop). "
-        "60-240 minutes, 0 = off.",
+        "60-240 minutes, an even number; 0 = off.",
         unit="min",
         minimum=60,
         maximum=240,
+        step=2,  # firmware stores half the minutes
         zero_is_off=True,
     ),
     RepeaterSetting(
@@ -354,6 +356,9 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
 BY_KEY = {s.key: s for s in SETTINGS}
 
 
+# Replies to a change that this repeater's hardware or build can never make.
+REFUSALS = ("Error: unsupported", "Board not supported", "Bridge not supported")
+
 UNSUPPORTED = object()  # parse_get_reply(): the firmware doesn't know the key
 
 
@@ -411,8 +416,8 @@ def display_value(setting: RepeaterSetting, value: str) -> str:
 
 def validate(setting: RepeaterSetting, text: str) -> str:
     """The value to send for ``text``, or ValueError with a message for the form."""
-    if setting.kind == "secret" and text != text.strip():
-        raise ValueError("No leading or trailing spaces")
+    if setting.kind == "secret":
+        _check_password(text)
     text = text.strip() if setting.kind != "text" else text
     if setting.kind == "text":
         value = text.replace("\n", "|") if setting.key == "owner.info" else text.strip()
@@ -586,16 +591,23 @@ def apply_settings(run: RunCommand, changes: list[tuple[str, str]]) -> list[Appl
             ok = text.lower().startswith(command.rsplit(" ", 1)[1])
         else:
             ok = set_succeeded(text)
-        results.append(ApplyResult(key, ok, text))
+        results.append(ApplyResult(key, ok, redact(command, text)[1] or ""))
     return results
+
+
+def _check_password(text: str) -> None:
+    if text != text.strip():
+        raise ValueError("No leading or trailing spaces")
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
+        # to v1.18 firmware saves it, but takes the login for another request
+        raise ValueError("No control characters")
 
 
 def admin_password_command(password: str) -> str:
     """The admin password is changed with the ``password`` command, not ``set``."""
     if not password or len(password.encode()) > 15:
         raise ValueError("1-15 characters")
-    if password != password.strip():
-        raise ValueError("No leading or trailing spaces")
+    _check_password(password)
     return f"password {password}"
 
 
@@ -616,6 +628,8 @@ def _number(setting: RepeaterSetting, text: str) -> float:
         if not span:
             span = f">= {low:g}" if low is not None else f"<= {high:g}"
         raise ValueError(f"Range {span}{' (or 0 = off)' if setting.zero_is_off else ''}")
+    if setting.step == 2 and number % 2:
+        raise ValueError("Must be an even number")
     return number
 
 

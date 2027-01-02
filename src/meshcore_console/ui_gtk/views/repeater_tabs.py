@@ -677,6 +677,9 @@ class AccessTab(_RemoteTab):
 # -- Settings ------------------------------------------------------------------
 
 
+FROM_GPS = "Filled in from GPS"
+
+
 class _Field:
     """One setting's row: the editor widget, and the value last read from the repeater."""
 
@@ -963,12 +966,9 @@ class SettingsTab(_RemoteTab):
                     continue
                 f.set_result("")
                 key = f.setting.key
-                if key in result.unsupported:
-                    for w in f.parts:
-                        w.set_visible(False)
-                elif key in result.values:
-                    for w in f.parts:
-                        w.set_visible(True)
+                for w in f.parts:
+                    w.set_visible(key not in result.unsupported)
+                if key in result.values:
                     if f.text() == before[key]:
                         f.show(result.values[key])
                     else:  # edited while this was loading
@@ -1009,7 +1009,8 @@ class SettingsTab(_RemoteTab):
                 f.set_result(str(exc), error=True)
                 bad = True
                 continue
-            f.set_result("")
+            if not f.result.get_text().startswith(FROM_GPS):  # true until it is sent
+                f.set_result("")
             if value is not None:
                 changes.append((rs.set_command(f.setting, value), f.setting.key))
         if bad:
@@ -1052,7 +1053,7 @@ class SettingsTab(_RemoteTab):
                     note = r.reply
                 elif not r.ok:
                     field.set_result(r.reply, error=True)
-                    if r.reply == "Error: unsupported":
+                    if r.reply in rs.REFUSALS:
                         field.refuse()
                     if not r.answered:
                         field.unconfirmed = True
@@ -1103,8 +1104,9 @@ class SettingsTab(_RemoteTab):
     def _on_position_edited(self, _entry: Gtk.Entry) -> None:
         """The GPS label describes the position it was filled in with, no other."""
         lat = next(f for f in self._groups[0].fields if f.setting.key == "lat")
-        if lat.result.get_text().startswith("Filled in from GPS"):
+        if lat.result.get_text().startswith(FROM_GPS):
             lat.set_result("")
+            self._groups[0].note.set_text("")
 
     def _use_remote_position(self) -> None:
         """Only fills the fields in: the user sees the position, and Apply sends
@@ -1132,7 +1134,7 @@ class SettingsTab(_RemoteTab):
             lat.widget.set_text(new_lat)
             lon.widget.set_text(new_lon)
             # next to the value: a later "No reply" replaces the note, not this
-            lat.set_result(f"Filled in from GPS, {age} ago" if age else "Filled in from GPS")
+            lat.set_result(f"{FROM_GPS}, {age} ago" if age else FROM_GPS)
             identity.note.set_text(
                 f"Position from {age} ago filled in; if the repeater hasn't moved since, "
                 "Apply sends it."

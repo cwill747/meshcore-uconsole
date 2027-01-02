@@ -1552,7 +1552,7 @@ class MeshcoreClient(MeshcoreService):
             }
         if not self._connected:
             self.connect()
-        tag = next_cli_tag()
+        tag = next_cli_tag(command)
         result = self._run_async(
             self._session.send_repeater_cli(peer_name, command, tag=tag),
             timeout=20.0,

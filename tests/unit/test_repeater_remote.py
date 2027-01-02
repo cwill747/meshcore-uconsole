@@ -401,3 +401,19 @@ def test_mock_mode_keeps_passwords_out_of_the_events_too() -> None:
     client.send_repeater_command("Relay", "set  guest.password  hunter2")
     client.send_repeater_command("Relay", "password hunter2")
     assert "hunter2" not in repr(client.poll_events())
+
+
+def test_the_client_tags_a_password_read_as_one(tmp_path, monkeypatch) -> None:
+    from meshcore_console.meshcore.operations import strip_cli_tag
+
+    client, _ = _client(tmp_path, monkeypatch, {})
+    tags: list[str] = []
+
+    async def send(peer_name, command, tag=None):
+        tags.append(tag)
+        return {"success": True, "response_text": "> x"}
+
+    monkeypatch.setattr(client._session, "send_repeater_cli", send, raising=False)
+    client.send_repeater_command("Bergblick", "get guest.password")
+    client.send_repeater_command("Bergblick", "get af")
+    assert [strip_cli_tag(f"{t}|> x") for t in tags] == ["***", "> x"]
