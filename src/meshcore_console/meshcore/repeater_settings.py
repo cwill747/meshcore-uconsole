@@ -112,7 +112,6 @@ SETTINGS: tuple[RepeaterSetting, ...] = (
         labels=("None", "Last GPS position", "Saved position"),
         get_command="gps advert",
         set_prefix="gps advert",
-        requires="gps",
     ),
     RepeaterSetting(
         "advert.loc",
@@ -545,13 +544,15 @@ def parse_gps_fix(text: str | None) -> tuple[str, str, str]:
 
 def redact(command: str, reply: str | None) -> tuple[str, str | None]:
     """A command and its reply without any password, for the event history."""
-    secret = re.match(r"\s*(password|set (?:guest|ro)\.password)\s", command)
+    secret = re.match(r"\s*(password|set \S*password)\s", command)
     if secret:
         command = f"{secret[1]} ***"
     if reply is not None and (
         reply.startswith("password now") or re.match(r"\s*get (guest|ro)\.password", command)
     ):
         reply = "***"
+    if reply is not None:  # firmware repeats a setting it doesn't know, with its value
+        reply = re.sub(r"^(unknown config: \S*password)\s.*", r"\1 ***", reply, flags=re.S)
     return command, reply
 
 

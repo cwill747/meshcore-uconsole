@@ -298,3 +298,38 @@ def test_an_interval_this_app_does_not_list_is_kept(form, monkeypatch) -> None:
     assert sent[1:3] == ["gps period 3600", "gps period 600"]
     tab.load_group(gps)
     assert period.text() == "600" and period.change() is None
+
+
+def test_an_unconfirmed_text_can_be_cleared_again(form, monkeypatch) -> None:
+    service, tab, groups = form
+    service.send_repeater_command("Relay", "set owner.info ")
+    tab._advert_check.set_active(False)
+    identity = groups[rs.IDENTITY]
+    tab.load_group(identity)
+    info = field(identity, "owner.info")
+    assert info.loaded == ""
+    drop(service, monkeypatch, "set owner.info new", executed=True)
+    info.widget.get_buffer().set_text("new")
+    tab.apply_group(identity)
+    info.widget.get_buffer().set_text("")
+    tab.apply_group(identity)
+    assert service._mock_repeater_settings["owner.info"] == ""
+
+
+def test_what_is_edited_during_a_reload_is_kept(form, monkeypatch) -> None:
+    service, tab, groups = form
+    repeating = groups[rs.REPEATING]
+    tab.load_group(repeating)
+    hops, loop = field(repeating, "flood.max"), field(repeating, "loop.detect")
+    service.send_repeater_command("Relay", "set flood.max 20")
+    service.send_repeater_command("Relay", "set loop.detect strict")
+    real = service.send_repeater_command
+
+    def slow(peer: str, command: str) -> dict:
+        hops.widget.set_text("7")
+        return real(peer, command)
+
+    monkeypatch.setattr(service, "send_repeater_command", slow)
+    tab.load_group(repeating)
+    assert (hops.text(), hops.loaded, hops.change()) == ("7", "20", "7")
+    assert (loop.text(), loop.change()) == ("strict", None)

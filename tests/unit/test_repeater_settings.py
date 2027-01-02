@@ -215,10 +215,10 @@ def test_settings_with_their_own_commands() -> None:
 
 
 def test_without_gps_nothing_else_about_gps_is_asked() -> None:
-    run, sent = _runner({"gps": "Can't find GPS"})
+    run, sent = _runner({"gps": "Can't find GPS", "gps advert": "Unknown command"})
     result = rs.read_settings(run, ["gps", "gps.advert", "gps.period"])
     assert result.unsupported == ["gps", "gps.advert", "gps.period"]
-    assert sent == ["gps"]
+    assert sent == ["gps", "gps advert"]  # the policy works without a receiver
 
 
 def test_gps_status_is_kept_for_display() -> None:
@@ -272,11 +272,15 @@ def test_gps_switch_is_sent_last() -> None:
 def test_hiding_the_position_works_without_gps() -> None:
     """v1.19 has the policy on every board, "gps advert" only on GPS boards."""
     keys = ["gps", "gps.advert", "advert.loc", "gps.period"]
-    run, _ = _runner({"gps": "Error, gps provider not found", "get advert.loc": "> prefs"})
+    unknown = "Unknown command: gps advert"
+    run, _ = _runner({"gps": unknown, "gps advert": unknown, "get advert.loc": "> prefs"})
     assert rs.read_settings(run, keys).values == {"advert.loc": "prefs"}
     run, sent = _runner({"gps": "off", "gps advert": "> none", "gps period": "> 0 (continuous)"})
     assert "advert.loc" in rs.read_settings(run, keys).unsupported
     assert "get advert.loc" not in sent
+    # to v1.18, a build for GPS on a board whose receiver is missing
+    run, _ = _runner({"gps": "Can't find GPS", "gps advert": "> prefs"})
+    assert rs.read_settings(run, keys).values == {"gps.advert": "prefs"}
 
 
 @pytest.mark.parametrize("text", ["nan", "inf", "-inf"])
@@ -325,6 +329,18 @@ def test_a_lost_connection_counts_as_no_reply() -> None:
         ("password hunter2", "password now: hunter2", ("password ***", "***")),
         ("get lat", "> 51.3", ("get lat", "> 51.3")),
         ("set ro.password hunter2", None, ("set ro.password ***", None)),
+        # firmware repeats a setting it doesn't know, with its value
+        (
+            "set ro.password hunter2",
+            "unknown config: ro.password hunter2",
+            ("set ro.password ***", "unknown config: ro.password ***"),
+        ),
+        (
+            "set password hunter2",
+            "unknown config: password hunter2",
+            ("set password ***", "unknown config: password ***"),
+        ),
+        ("set foo 1", "unknown config: foo 1", ("set foo 1", "unknown config: foo 1")),
     ],
 )
 def test_passwords_stay_out_of_events(command: str, reply: str | None, shown: tuple) -> None:

@@ -864,9 +864,10 @@ class MeshcoreClient(MeshcoreService):
             if isinstance(data, dict) and data.get("txt_type") == TXT_TYPE_CLI_DATA:
                 for key in ("message_text", "payload_text", "text"):
                     if data.get(key):
-                        text = str(data[key])
-                        if redact("", strip_cli_tag(text))[1] == "***":
-                            data[key] = "***"
+                        text = strip_cli_tag(str(data[key]))
+                        shown = redact("", text)[1]
+                        if shown != text or text == "***":
+                            data[key] = shown
 
         # Enrich packet events with sender names before processing/persisting
         self._enrich_sender_names(events)

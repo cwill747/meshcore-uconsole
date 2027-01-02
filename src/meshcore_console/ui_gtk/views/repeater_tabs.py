@@ -786,7 +786,7 @@ class _Field:
     def change(self) -> str | None:
         """The value to send, None if unchanged; ValueError if invalid."""
         value = rs.changed_value(self.setting, self.loaded, self.text())
-        if value is None and self.unconfirmed and self.loaded is not None and self.text():
+        if value is None and self.unconfirmed and self.loaded is not None:
             if self.setting.kind == "choice":
                 return self.text()  # may be one this app doesn't list
             return rs.validate(self.setting, self.text())
@@ -947,6 +947,7 @@ class SettingsTab(_RemoteTab):
 
     def load_group(self, group: _Group) -> None:
         keys = [f.setting.key for f in group.fields]
+        before = {f.setting.key: f.text() for f in group.fields}
 
         def done(result: rs.ReadResult) -> None:
             group.grid.set_visible(True)
@@ -957,7 +958,10 @@ class SettingsTab(_RemoteTab):
                     for w in f.parts:
                         w.set_visible(False)
                 elif key in result.values:
-                    f.show(result.values[key])
+                    if f.text() == before[key]:
+                        f.show(result.values[key])
+                    else:  # edited while this was loading
+                        f.saved(result.values[key])
                     f.set_result(result.details.get(key, ""))
             group.loaded = result.failed is None
             group.apply_btn.set_sensitive(group.loaded)

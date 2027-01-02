@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import struct
 
+import pytest
 from openhop_core.node.node import MeshNode
 from openhop_core.protocol import CryptoUtils, Identity, Packet
 from openhop_core.protocol.constants import PAYLOAD_TYPE_RESPONSE
@@ -356,15 +357,22 @@ def test_a_password_change_leaves_no_password_in_the_events(tmp_path, monkeypatc
     assert "hunter2" not in repr(client._event_buffer)
 
 
-def test_a_password_echo_that_arrives_late_is_hidden(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("reply", "shown"),
+    [
+        ("password now: hunter2", "***"),
+        ("unknown config: ro.password hunter2", "unknown config: ro.password ***"),
+    ],
+)
+def test_a_password_echo_that_arrives_late_is_hidden(tmp_path, monkeypatch, reply, shown) -> None:
     client, _ = _client(tmp_path, monkeypatch, {})
-    data = {"peer_name": "Bergblick", "txt_type": 1, "message_text": "a1|password now: hunter2"}
+    data = {"peer_name": "Bergblick", "txt_type": 1, "message_text": f"a1|{reply}"}
     late = [{"type": "mesh.message.new", "data": data}]
     monkeypatch.setattr(client._session, "drain_events", lambda max_items: late, raising=False)
     events = client.poll_events()  # what the Analyzer and the console get
     late.clear()
     events += client.poll_events()
-    assert [e["data"]["response_text"] for e in events if e["data"].get("late")] == ["***"]
+    assert [e["data"]["response_text"] for e in events if e["data"].get("late")] == [shown]
     assert "hunter2" not in repr(events) + repr(client._event_history)
 
 
@@ -381,3 +389,13 @@ def test_a_slow_answer_to_the_first_try_completes_the_second(tmp_path, monkeypat
     client.send_repeater_command("Bergblick", "ver")
     first, again, other, _again = tags
     assert first and first == again != other
+
+
+def test_mock_mode_keeps_passwords_out_of_the_events_too() -> None:
+    from meshcore_console.mock import MockMeshcoreClient
+
+    client = MockMeshcoreClient()
+    client.login_to_repeater("Relay", "pw")
+    client.send_repeater_command("Relay", "set ro.password hunter2")
+    assert client._mock_repeater_settings["ro.password"] == "hunter2"
+    assert "hunter2" not in repr(client.poll_events())

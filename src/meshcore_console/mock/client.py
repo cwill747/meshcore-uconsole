@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Callable
 from uuid import uuid4
 
+from meshcore_console.meshcore.repeater_settings import redact
 from meshcore_console.meshcore.adverts import AdvertOptions
 from meshcore_console.core.enums import EventType, PayloadType
 from meshcore_console.core.models import (
@@ -487,14 +488,15 @@ class MockMeshcoreClient(MeshcoreService):
         response_text = self._mock_setting_reply(command.strip()) or (
             MOCK_CLI_RESPONSES.get(stripped) or MOCK_CLI_RESPONSES.get(cmd_key, f"OK: {command}")
         )
+        shown_command, shown_reply = redact(command, response_text)
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
                 "data": {
                     "peer_name": peer_name,
-                    "command": command,
+                    "command": shown_command,
                     "success": True,
-                    "response_text": response_text,
+                    "response_text": shown_reply,
                 },
             }
         )
