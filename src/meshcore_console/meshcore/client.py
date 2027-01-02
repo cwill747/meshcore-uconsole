@@ -40,6 +40,11 @@ from meshcore_console.meshcore.channel_db import (
     normalize_channel_secret,
 )
 from meshcore_console.meshcore.region import normalize_region_scope
+from meshcore_console.meshcore.repeater_privacy import (
+    history_reply,
+    mask_command,
+    mask_password_error,
+)
 from meshcore_console.meshcore.config import runtime_config_from_settings
 from meshcore_console.meshcore.db import open_db
 from meshcore_console.meshcore.discovery import (
@@ -865,6 +870,16 @@ class MeshcoreClient(MeshcoreService):
         self._enrich_sender_names(events)
 
         for event in events:
+            # Without a waiter a late CLI reply arrives as a text message.
+            # Sanitize it before the event reaches history or the Analyzer.
+            data = event.get("data")
+            if isinstance(data, dict) and data.get("txt_type") == TXT_TYPE_CLI_DATA:
+                for key in ("message_text", "payload_text", "text"):
+                    if data.get(key):
+                        reply = strip_cli_tag(str(data[key]))
+                        shown = history_reply("", reply)
+                        if shown != reply or shown == "***":
+                            data[key] = shown
             self._append_history(event)
             # One bad event (a sqlite3.Error from a locked or full database, a
             # malformed field) must not take the rest of the batch with it:
@@ -1531,6 +1546,7 @@ class MeshcoreClient(MeshcoreService):
         self._append_event({"type": EventType.REPEATER_LOGOUT, "data": {"peer_name": peer_name}})
 
     def send_repeater_command(self, peer_name: str, command: str) -> dict:
+        shown_command = mask_command(command)
         login = self.get_repeater_login_state(peer_name)
         if login is None:
             # e.g. a disconnect ended the login while Settings sent a batch:
@@ -1538,7 +1554,7 @@ class MeshcoreClient(MeshcoreService):
             return {
                 "success": False,
                 "repeater": peer_name,
-                "command": command,
+                "command": shown_command,
                 "response_text": None,
                 "reason": "Not logged in",
             }
@@ -1548,6 +1564,7 @@ class MeshcoreClient(MeshcoreService):
             self._session.send_repeater_cli(peer_name, command),
             timeout=20.0,
         )
+        assert isinstance(result, dict)
         stray = list(result.get("stray_replies", ()))
         # Only repeat recognized read-only commands. A timed-out write may
         # already have taken effect. Each send allocates a new timestamp and tag.
@@ -1560,7 +1577,17 @@ class MeshcoreClient(MeshcoreService):
             result = self._run_async(
                 self._session.send_repeater_cli(peer_name, command), timeout=20.0
             )
+            assert isinstance(result, dict)
             stray.extend(result.get("stray_replies", ()))
+        # A refusal can contain the proposed password. Keep explicit reads
+        # available to the caller, but never put their values into history.
+        if result.get("response_text"):
+            result["response_text"] = mask_password_error(result["response_text"])
+        shown_reply = history_reply(command, result.get("response_text"))
+        if "command" in result:
+            result["command"] = shown_command
+        if stray:
+            stray = [history_reply("", text) for text in stray]
             result["stray_replies"] = stray
         for text in stray:
             # replies to earlier commands that came in while this one waited
@@ -1575,9 +1602,9 @@ class MeshcoreClient(MeshcoreService):
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
                 "data": {
                     "peer_name": peer_name,
-                    "command": command,
+                    "command": shown_command,
                     "success": result.get("success"),
-                    "response_text": result.get("response_text"),
+                    "response_text": shown_reply,
                 },
             }
         )

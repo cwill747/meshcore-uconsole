@@ -25,6 +25,7 @@ from meshcore_console.core.services import MeshcoreService
 from meshcore_console.meshcore.channel_db import check_channel_name
 from meshcore_console.meshcore.config import runtime_config_from_settings
 from meshcore_console.meshcore.region import normalize_region_scope
+from meshcore_console.meshcore.repeater_privacy import history_reply, mask_command
 from meshcore_console.meshcore.settings import MeshcoreSettings
 
 from .data import (
@@ -466,34 +467,36 @@ class MockMeshcoreClient(MeshcoreService):
         self._append_event({"type": EventType.REPEATER_LOGOUT, "data": {"peer_name": peer_name}})
 
     def send_repeater_command(self, peer_name: str, command: str) -> dict:
+        shown_command = mask_command(command)
         if peer_name not in self._repeater_sessions:
             return {
                 "success": False,
                 "reason": "Not logged in",
                 "response_text": None,
                 "repeater": peer_name,
-                "command": command,
+                "command": shown_command,
             }
         stripped = command.strip().lower()
         cmd_key = stripped.split()[0] if stripped else ""
         response_text = self._mock_setting_reply(command.strip()) or (
-            MOCK_CLI_RESPONSES.get(stripped) or MOCK_CLI_RESPONSES.get(cmd_key, f"OK: {command}")
+            MOCK_CLI_RESPONSES.get(stripped)
+            or MOCK_CLI_RESPONSES.get(cmd_key, f"OK: {shown_command}")
         )
         self._append_event(
             {
                 "type": EventType.REPEATER_COMMAND_RESPONSE,
                 "data": {
                     "peer_name": peer_name,
-                    "command": command,
+                    "command": shown_command,
                     "success": True,
-                    "response_text": response_text,
+                    "response_text": history_reply(command, response_text),
                 },
             }
         )
         return {
             "success": True,
             "repeater": peer_name,
-            "command": command,
+            "command": shown_command,
             "response_text": response_text,
         }
 

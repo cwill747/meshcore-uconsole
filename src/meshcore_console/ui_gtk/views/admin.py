@@ -17,6 +17,7 @@ from meshcore_console.core.radio import format_rssi, format_snr
 from meshcore_console.core.search import peer_matches
 from meshcore_console.core.services import MeshcoreService
 from meshcore_console.core.time import to_local
+from meshcore_console.meshcore.repeater_privacy import PASSWORD_WRITE, mask_command, mask_echo
 from meshcore_console.ui_gtk.compat import build_alert_dialog, present_dialog
 from meshcore_console.ui_gtk.helpers import clear_children
 from meshcore_console.ui_gtk.layout import Layout
@@ -811,14 +812,15 @@ class AdminView(Gtk.Box):
             return
         peer_name = self._selected_repeater.display_name
 
-        # History
-        self._command_history.append(command)
-        if len(self._command_history) > _MAX_HISTORY:
-            self._command_history = self._command_history[-_MAX_HISTORY:]
+        # Never recall a password write, even as a command that would set "***".
+        if not PASSWORD_WRITE.match(command):
+            self._command_history.append(command)
+            if len(self._command_history) > _MAX_HISTORY:
+                self._command_history = self._command_history[-_MAX_HISTORY:]
         self._history_index = -1
 
         self._cmd_entry.set_text("")
-        self._append_console_command(command)
+        self._append_console_command(mask_command(command))
         self._jobs.busy = True
         self._send_btn.set_sensitive(False)
 
@@ -847,7 +849,7 @@ class AdminView(Gtk.Box):
                 else:
                     text = result.get("response_text", "")
                     if text:
-                        self._append_console_response(text)
+                        self._append_console_response(mask_echo(text))
                     else:
                         self._append_console_response("(no response)")
                 return False

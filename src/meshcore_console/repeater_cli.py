@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from meshcore_console.core.enums import EventType
 from meshcore_console.core.models import Peer
 from meshcore_console.core.search import text_matches
+from meshcore_console.meshcore.repeater_privacy import PASSWORD_WRITE, mask_echo
 
 if TYPE_CHECKING:
     from meshcore_console.meshcore.client import MeshcoreClient
@@ -93,13 +94,8 @@ def _store_events(client: MeshcoreClient) -> None:
                 # stdout is for the reply that was asked for
                 _status(
                     f"(late reply from {data.get('peer_name')}) "
-                    f"{_without_password(data.get('response_text') or '')}"
+                    f"{mask_echo(data.get('response_text') or '')}"
                 )
-
-
-def _without_password(reply: str) -> str:
-    """Firmware answers a password change with the new password."""
-    return "password now: ***" if reply.startswith("password now") else reply
 
 
 def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
@@ -126,7 +122,7 @@ def _send(client: MeshcoreClient, peer: Peer, command: str) -> bool:
         _status(f"No reply: {result.get('reason')}. The command may still have taken effect.")
         return False
     reply = result.get("response_text") or ""
-    print(printable(_without_password(reply)), flush=True)
+    print(printable(mask_echo(reply)), flush=True)
     return REFUSAL.match(reply) is None
 
 
@@ -139,13 +135,22 @@ def _trimmed(line: str) -> str:
 
 def _session(client: MeshcoreClient, peer: Peer) -> None:
     try:
-        import readline  # noqa: F401  (gives input() editing and history, kept in memory only)
+        import readline
     except ImportError:
-        pass
+        history = None
+    else:
+        history = readline
     _status("Type a command, or 'exit' to leave.")
     while True:
         try:
+            previous = history.get_current_history_length() if history else 0
             command = _trimmed(input(f"{printable(peer.display_name)}> "))
+            if (
+                history
+                and PASSWORD_WRITE.match(command)
+                and history.get_current_history_length() > previous
+            ):
+                history.remove_history_item(previous)
         except EOFError:
             print()
             return
